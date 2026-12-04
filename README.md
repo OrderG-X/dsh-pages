@@ -17,17 +17,17 @@
 
 ![提问 → 模型写页面 → 页面嵌在回复下面能点 → 右侧打开整页 → 两边勾选实时同步 → 跟着换浅色](assets/demo.gif)
 
-让 DSH（DeepSeek Harness）的模型把回答做成一页网页：对比、清单、图表、计算器、测验……页面**直接嵌在回复下面**，能点能用，深浅色跟着 DSH 走，填过的东西重开还在。改一次存一版，旧版留着能翻；右侧栏看整页，一键导出 PNG / PDF / HTML。
+让 DSH（DeepSeek Harness）的模型把回答做成一页网页：对比、清单、图表、计算器、测验……页面**直接嵌在回复下面**，能点能用，深浅色跟着 DSH 走，填过的东西重开还在。改一次存一版，旧版留着能翻；右侧栏看整页，一键导出 PNG / PDF / HTML。页面里的按钮还能把这一下回传给 AI（测验、清单、对比模板自带，手写页加个 `data-dsh-action` 就行），装了设计台的话右侧栏多一个「用设计台精修」，整页交给 [dsh-design-studio](https://github.com/OrderG-X/dsh-design-studio) 接着改。
 
 常见的报告、对比、清单、数据看板、时间线、学习卡片、测验、流程图、思维导图、技术路线有**现成模板**：模型只写内容，插件负责排版和交互，出得快、省 token、不会写坏；模板放不下的才让模型写整页网页。
 
-> **一句话**：DeepSeek Harness（DSH）插件，模型用 `show_page` 把回答做成一页，直接显示在对话里、能交互；10 种常用模板只写内容就行，跟随深浅色、有版本、存好自动体检、能导出。
+> **一句话**：DeepSeek Harness（DSH）插件，模型用 `show_page` 把回答做成一页，直接显示在对话里、能交互；10 种常用模板只写内容就行，跟随深浅色、有版本、存好自动体检、能导出；页面里的按钮能回传给 AI，整页还能交给设计台精修。
 >
 > **什么时候用**：「做成一页给我看」「做个房贷计算器」「三款手机对比一下」——看一页比读一段字清楚的时候。
 >
-> **安装**：DSH「插件」页 →「添加插件」，填 `@orderg-x/dsh-pages`（npm 包，连不上 npm 会自动换国内镜像），重启 DSH。
+> **安装**：DSH「插件」页 →「添加插件」，填 `@orderg-x/dsh-pages`（npm 包，连不上 npm 会自动换国内镜像），重启 DSH。DSH 0.2.2 / 0.2.3 都能用。
 >
-> **English:** a DeepSeek Harness (DSH) plugin. The model calls `show_page` to turn an answer into a web page that lives right in the chat — either by filling one of 10 built-in templates (report, compare, checklist, dashboard, timeline, flashcards, quiz, flow, mind map, roadmap: the model writes only the content) or by writing a full page, which picks up the same design automatically. Pages are interactive, following DSH's light/dark theme, versioned (edit → v2, flip back anytime), checked automatically in a headless browser after saving, opened full-size in the right sidebar, and exported to PNG / PDF / HTML. Install: on the DSH Plugins page, click Add plugin and enter `@orderg-x/dsh-pages`, then restart DSH.
+> **English:** a DeepSeek Harness (DSH) plugin. The model calls `show_page` to turn an answer into a web page that lives right in the chat — either by filling one of 10 built-in templates (report, compare, checklist, dashboard, timeline, flashcards, quiz, flow, mind map, roadmap: the model writes only the content) or by writing a full page, which picks up the same design automatically. Pages are interactive, following DSH's light/dark theme, versioned (edit → v2, flip back anytime), checked automatically in a headless browser after saving, opened full-size in the right sidebar, and exported to PNG / PDF / HTML. Buttons on a page can hand the action back to the AI, and the sidebar can hand the whole page to Design Studio. Install: on the DSH Plugins page, click Add plugin and enter `@orderg-x/dsh-pages`, then restart DSH.
 
 ## 安装
 
@@ -49,7 +49,7 @@
 
 1. **写的时候**：工具组里先出一张骨架卡片，「正在写页面… 已写 12 KB」。
 2. **写好了**：页面直接嵌在回复下面，一出来就是内容的高度（体检时量好了，不跳）；太高先收起，点「展开」看全。长报告类模型可以选只放一张缩略图卡片。
-3. **右侧栏**：点「在右侧打开」看整页；顶上能翻版本（‹ v2 / 3 ›）、导出、刷新；「‹ 全部页面」是做过的所有页面（带缩略图）。右侧栏「+」里也有「我的页面」入口。
+3. **右侧栏**：点「在右侧打开」看整页；顶上能翻版本（‹ v2 / 3 ›）、导出、刷新；装了设计台时多一个「用设计台精修」；「‹ 全部页面」是做过的所有页面（带缩略图）。右侧栏「+」里也有「我的页面」入口。
 4. **再改**：说「把标题改大一点」，模型带上 `page_id` 再调一次，存成 v2。对话里旧回合还是 v1，新回合是 v2。
 5. **我的页面**：页面多了能搜标题；不要的点「×」再点「确定删除？」，整页挪进回收站（`~/.dsh/dsh-pages/trash/`，挪回 `pages/` 就回来了）。
 6. **手机上**（配合 [dsh-mobile](https://github.com/OrderG-X/dsh-mobile)）：页面照样嵌在对话里，标题栏按钮自动变短；「在右侧打开」铺满整屏。
@@ -96,6 +96,27 @@
 - 对话里和右侧栏同时开着同一页：页面听 `storage` 事件的，一边改了另一边马上跟上；不听的，鼠标移回另一边时整页重载成新的（旧的那份不会把刚改的盖掉）。
 - `sessionStorage` 只在这次打开里有；cookie 读出来是空的；IndexedDB 当没有。
 
+## 页面里的操作回传给 AI
+
+页面里的按钮不只是页面自己变一下，点的那一下还能交给 AI：
+
+- 测验、清单、对比这几个模板自带按钮（比如答完点一下让 AI 讲讲错题），点了就在**当前会话**里带上来源标记发一条消息给模型，模型接着改这一页。
+- 模型自己写的页面：给按钮加 `data-dsh-action="要发给 AI 的那句话"`，给表单加 `<form data-dsh-action="说明">`（提交时自动汇总表单项），或在真实点击事件里调 `window.dshSend('要发给 AI 的那句话')`。
+- 安全防线：页面内点击后会在 DSH 父界面弹出确认条展示待发送原文，必须由用户在 DSH 界面点「确认发给 AI」才会真正发送，彻底阻断任何恶意页面脚本绕过点击自动给 AI 发指令；同时叠加来源前缀、600ms 节流、4000 字截断与一次性握手口令防刷屏。
+- 发了会提示「已发给 AI」；没发出去（找不到当前会话等）也会说清楚是哪一步没成，不会闷着不吭声。
+
+对话里嵌着的页面和右侧栏的整页都能回传。DSH 0.2.2 / 0.2.3 都有这套接口。
+
+## 用设计台精修
+
+右侧栏看整页时，如果这台电脑装了并启用了 [dsh-design-studio](https://github.com/OrderG-X/dsh-design-studio)，工具栏会多出「用设计台精修」：
+
+1. 取出这一页当前这一版的整页 HTML（不带嵌进去的小脚本）；
+2. 存进设计台的设计目录，再让设计台打开这一屏；
+3. 马上切到右侧栏的「设计台」页签，接着在那边调版式、改字、出图。
+
+没装设计台（或没启用）时不显示这个按钮，界面照旧。交接过程有进度提示，哪一步没成都写在提示里。
+
 ## 自动体检
 
 存好就在本机一个看不见的 Chrome / Edge 里打开（和对话里一样的沙箱），一两秒出结果，跟工具结果一起交给模型：
@@ -127,6 +148,7 @@
 - **页面自己跳走**：体检时一律拦下并告诉模型；对话里的页面跳走了会被拉回原页面。不过浏览器没法在跳转发出去之前拦住它，所以别在页面里填密码一类的东西。
 - **要登录态**：页面和接口都交给 DSH 自己的 `connection` 服务验登录；老版本 DSH 没有这个服务时只收本机连接，并查 Host / Sec-Fetch-Site / Origin（防 DNS 重绑定、跨站）。
 - **改东西的接口**（导出、在文件夹里显示、删页面、存页面数据）只收同源发来的 JSON；「在文件夹里显示」只认这次导出过的文件。
+- **导出的本地 HTML 文件**脱离 DSH 服务端的 CSP 响应头，用浏览器直接打开时按本地网页运行（能联网、能跳走），不再有上面那层沙箱——别把导出的文件当成还在沙箱里。
 - **页面存的东西**只能存进它自己那一页（哪一页由外面的对话决定，页面说了不算），只收字符串、有上限；送回页面时转义过，存进去的 `</script>` 跳不出来。小脚本塞在文档最前面，注释里写的 `<head>` 骗不了它。
 - **体检用的无头浏览器**没有 DSH 的 cookie：排到空位、真要开页面时才给它一个一分钟有效、只认那一页、只收本机连接的口令；载进来的不是这一页（口令过期、页面没了）就不记结果、不存缩略图。浏览器走 `--remote-debugging-pipe`（不开端口），临时用户目录用完就删。
 - **存的文件**：同一页的写入排队，还有一把跨进程的锁（DSH 桌面端和命令行同时改同一页也不会丢版本）；`meta.json` 读进来先校验，版本号只认正整数，坏掉的记录不拖垮列表。页面数据存的是「改了什么」，两个窗口（比如电脑和手机）各改各的不会互相抹掉；页面关掉时马上存。
@@ -139,16 +161,17 @@
 
 ```
 服务端  show_page ──存一版──▶ 无头 Chrome 体检（口令载入）──▶ 结果 + page_id + 地址回给模型
-路由    /dsh-pages/page?id=&v=&theme=   CSP 沙箱 · 塞深浅色 / 高度小脚本
+路由    /dsh-pages/page?id=&v=&theme=   CSP 沙箱 · 塞深浅色 / 高度小脚本（&download=1 是干净的整页）
         /dsh-pages/api/{list,meta,thumb,export,reveal,delete,state}
 客户端  turnTail 槽（回复下方嵌页面 / 缩略图卡片）· toolview 槽（写的时候的骨架卡片）· 右侧栏「页面」标签
+        页面里的按钮回传给 AI（dsp-action → 当前会话）· 「用设计台精修」（探测到 dsh-design-studio 才出）
 ```
 
 - `lib/index.js` —— 工具、路由、把门、导出
 - `lib/design.js` —— 一套设计（颜色变量、基本样子、现成的类），模板和手写页面共用
 - `lib/templates.js` —— 10 个模板：内容校验、排版、页面里的交互小脚本
 - `lib/store.js` —— 存页面、版本、页面数据，删页面（同一页的写入排队）
-- `lib/runtime.js` —— 塞进页面的小脚本：深浅色、报高度、外部链接新窗口开、记报错、能用的 localStorage
+- `lib/runtime.js` —— 塞进页面的小脚本：深浅色、报高度、外部链接新窗口开、记报错、能用的 localStorage、把页面里的按钮回传出去
 - `lib/check.js` —— 体检、整页截图、存 PDF
 - `lib/browser.js` —— 无头 Chrome / Edge（CDP 管道，闲置自动关）
 - `lib/client.js` —— 客户端（`exports.inject` 是客户端**短服务名**）
@@ -163,7 +186,7 @@ node e2e/e2e-pages.mjs --dsh 0.2.1-rc.3 [--light] # 临时装一个 DSH 网页�
 
 ## 已验证
 
-DeepSeek Harness 0.2.1-rc.2 起到 0.2.2-rc.3：临时 DSH 网页版端到端 35 项，深色、浅色各跑一遍（写的时候的卡片、嵌在对话里、高度跟内容、深浅色切换不重载、右侧栏、改出 v2 和翻回 v1、导出 HTML / PNG、全部页面带缩略图、页面里勾的东西重开 DSH 还在、两处同开实时同步、手机宽度、删页面挪进回收站、套模板）。各个模板都在真浏览器里点过（勾选、切换、翻卡、答题、图表提示、流程图连线、思维导图折叠、路线图连线和横滑），720 和 390 宽、深浅色都过体检；导出 PDF 时按纸宽排版，连线不错位。桌面端用 DeepSeek-V4.1-Flash 实测：清单、数据看板，以及「零基础学 Python 的思维导图」「国自然申报书的技术路线图」「按季度的产品路线图」，都自己选对模板、一步到位；不用模板自己写的房贷计算器、个税计算器、旅行 AA 分摊，都用上了同一套设计，深色适配好，体检通过。
+通过 DSH `0.2.2-rc.5` 与 `0.2.3-alpha.3` 双版本真机启动兼容检查（安装、服务端启动、无头浏览器前端无报错），并通过 100+ 项自动化单测（含无头 Chrome 真实点击回传校验、未点击自动 `postMessage` 拦截、10 个模板深浅色/720px/390px 体检、独立回环端口 PNG/PDF 导出与 2500 万像素上限、跨进程存储锁与陈旧锁清理、客户端与设计台交接契约）。早期版本也在临时 DSH 网页版跑过 35 项端到端用例。
 
 ## 反馈
 
