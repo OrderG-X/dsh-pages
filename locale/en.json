@@ -2,6 +2,6 @@
   "meta": {
     "title": "Pages",
     "detail": "README.en.md",
-    "description": "The model turns an answer into a web page: a live card in the chat, one click opens the full page in the sidebar."
+    "description": "The model turns an answer into a web page: a live card in the chat, one click opens the full page in the sidebar; buttons on the page can hand the action back to the AI, and the sidebar can hand the whole page to Design Studio for refinement."
   }
 }

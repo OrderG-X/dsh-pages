@@ -462,10 +462,10 @@ test('按时间的路线图：过体检；时间段多了横着能滑，左边�
   const M = Array.from({ length: 24 }, (_, i) => `${2026 + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, '0')}`)
   const wide = await tool.execute({ title: '两年', template: 'roadmap', data: { periods: M, lanes: [{ name: '平台', items: [{ text: '迁移', start: M[3], end: M[23] }] }] } })
   const box = (pdf) => pdf.toString('latin1').match(/\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/).slice(1).map(Number)
-  const [w1, h1] = box(await printPage(browser, `http://127.0.0.1:${port}${ROUTE}?id=${wide.id}&theme=light&full=1`))
+  const [w1, h1] = box(await printPage(browser, `http://127.0.0.1:${port}${ROUTE}?id=${wide.id}&v=${wide.v}&theme=light&full=1`))
   assert.ok(w1 > h1, `24 格应该横版：${w1}×${h1}`)
   const four = await tool.execute({ title: LANES.title, template: 'roadmap', data: LANES.data })
-  const [w2, h2] = box(await printPage(browser, `http://127.0.0.1:${port}${ROUTE}?id=${four.id}&theme=light&full=1`))
+  const [w2, h2] = box(await printPage(browser, `http://127.0.0.1:${port}${ROUTE}?id=${four.id}&v=${four.v}&theme=light&full=1`))
   assert.ok(w2 < h2, `4 格应该竖版：${w2}×${h2}`)
 })
 

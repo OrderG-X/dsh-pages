@@ -11,10 +11,18 @@ import fs from 'node:fs'
 
 const src = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
 
+let onEffect = () => {}
+let stateSlots = null
+let stateIdx = 0
 const react = {
   createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
-  useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
-  useEffect: () => {},
+  useState: (init) => {
+    if (!stateSlots) return [typeof init === 'function' ? init() : init, () => {}]
+    const i = stateIdx++
+    if (!(i in stateSlots)) stateSlots[i] = typeof init === 'function' ? init() : init
+    return [stateSlots[i], (v) => { stateSlots[i] = typeof v === 'function' ? v(stateSlots[i]) : v }]
+  },
+  useEffect: (fn) => onEffect(fn),
   useRef: (v = null) => ({ current: v }),
 }
 let mod
@@ -284,5 +292,211 @@ test('页面存的改动：重载前等正在存的都存好；没存上就放�
     assert.equal(await third, true)
   } finally {
     delete globalThis.fetch
+  }
+})
+
+test('客户端契约：currentSid 读 sidebarRight.mounted，sendToAi 走 conversation.send 与 prompt 兜底', async () => {
+  const { bindOptional, currentSid, sendToAi, formatAction, makeT } = mod._test
+  const sent = []
+  const prompted = []
+  const disposers = []
+  let active = 'sess-mounted'
+  let useFallback = false
+  const mockSessions = {
+    scope: (id) => ({ get: (k) => (k === 'conversation' && !useFallback ? { send: (text) => { sent.push({ id, text }) } } : null) }),
+    binding: (id) => ({ session: { prompt: (parts, mode) => { prompted.push({ id, parts, mode }); return { ok: true } } } }),
+  }
+  bindOptional({
+    sidebarRight: { mounted: { getSnapshot: () => active } },
+    inject: (deps, fn) => { if (deps.includes('sessions')) fn({ sessions: mockSessions, effect: (f) => disposers.push(f()) }) },
+    effect: (f) => disposers.push(f()),
+  })
+  try {
+    assert.equal(currentSid(), 'sess-mounted')
+    const t = makeT({})
+    const msg = formatAction(t, '对比页', '选方案 B\x00\x07')
+    assert.equal(msg, '[页面「对比页」]\n选方案 B')
+    await sendToAi('', msg)
+    assert.deepEqual(sent, [{ id: 'sess-mounted', text: '[页面「对比页」]\n选方案 B' }])
+    useFallback = true
+    await sendToAi('sess-explicit', 'hello')
+    assert.deepEqual(prompted, [{ id: 'sess-explicit', parts: [{ type: 'text', text: 'hello' }], mode: 'queue' }])
+    active = ''
+    await assert.rejects(sendToAi('', 'hello'), { code: 'nosession' })
+  } finally {
+    disposers.forEach((d) => typeof d === 'function' && d())
+  }
+})
+
+test('客户端契约：Frame 拦截无口令伪造消息与擅自跳转，放行持口令消息并做 600ms 节流与清洗', () => {
+  const { Frame } = mod._test
+  const listeners = new Set()
+  const origAdd = globalThis.window.addEventListener
+  const origRem = globalThis.window.removeEventListener
+  globalThis.window.addEventListener = (t, fn) => { if (t === 'message') listeners.add(fn) }
+  globalThis.window.removeEventListener = (t, fn) => { if (t === 'message') listeners.delete(fn) }
+  const effects = []
+  onEffect = (fn) => { effects.push(fn) }
+  try {
+    const received = []
+    const postedToFrame = []
+    const fakeWin = { postMessage: (m) => postedToFrame.push(m) }
+    const iframe = Frame({ id: ID, v: 1, theme: 'light', title: '测试', onAction: (text, label) => received.push({ text, label }) })
+    // 绑定 ref.current 为假 iframe 元素并执行 effect + 首次预期 onLoad
+    iframe.props.ref.current = { contentWindow: fakeWin, src: iframe.props.src }
+    const cleanups = effects.map((fn) => fn()).filter((f) => typeof f === 'function')
+    iframe.props.onLoad()
+    const tokenMsg = postedToFrame.find((m) => m && m.type === 'dsp-action-token')
+    assert.ok(tokenMsg && typeof tokenMsg.token === 'string' && tokenMsg.token.length >= 16)
+    const dispatch = (data, source = fakeWin) => { for (const fn of listeners) fn({ source, data }) }
+    // 伪造消息（缺口令 / 错口令 / 错来源）必须全部丢弃
+    dispatch({ type: 'dsp-action', text: 'forged-no-token' })
+    dispatch({ type: 'dsp-action', text: 'forged-bad-token', token: 'wrong' })
+    dispatch({ type: 'dsp-action', text: 'forged-other-win', token: tokenMsg.token }, {})
+    assert.deepEqual(received, [])
+    // 携带正确口令放行并做清洗；600ms 内连发被父页节流
+    dispatch({ type: 'dsp-action', text: '  ok\u0000\r\nline2  ', label: 'Btn', token: tokenMsg.token })
+    dispatch({ type: 'dsp-action', text: 'too-fast', token: tokenMsg.token })
+    assert.deepEqual(received, [{ text: 'ok\nline2', label: 'Btn' }])
+    // 页面擅自跳转（非预期 onLoad）：旧口令立刻作废
+    iframe.props.onLoad()
+    dispatch({ type: 'dsp-action', text: 'after-nav', token: tokenMsg.token })
+    assert.equal(received.length, 1)
+    cleanups.forEach((c) => c())
+  } finally {
+    onEffect = () => {}
+    globalThis.window.addEventListener = origAdd
+    globalThis.window.removeEventListener = origRem
+  }
+})
+
+test('客户端契约：probeStudio 不永久缓存 false，成功探测后缓存 true', async () => {
+  const { probeStudio, resetStudioProbe } = mod._test
+  let calls = 0
+  let mode = 'fail'
+  globalThis.fetch = async () => {
+    calls++
+    if (mode === 'fail') throw new Error('network glitch')
+    if (mode === '404') return { status: 404, ok: false, json: async () => ({}) }
+    return { status: 200, ok: true, json: async () => ({ ok: true }) }
+  }
+  try {
+    resetStudioProbe()
+    assert.equal(await probeStudio(), false)
+    mode = '404'
+    assert.equal(await probeStudio(), false)
+    assert.equal(calls, 2)
+    mode = 'ok'
+    assert.equal(await probeStudio(), true)
+    assert.equal(await probeStudio(), true)
+    assert.equal(calls, 3)
+  } finally {
+    resetStudioProbe()
+    delete globalThis.fetch
+  }
+})
+
+test('客户端契约：InlinePage 收到页面回传时先展示父界面确认条，必须由用户点击确认才发给 AI', async () => {
+  const { InlinePage, bindOptional, makeT } = mod._test
+  const sent = []
+  const disposers = []
+  const mockSessions = {
+    scope: (id) => ({ get: (k) => (k === 'conversation' ? { send: (text) => { sent.push({ id, text }) } } : null) }),
+  }
+  bindOptional({
+    sidebarRight: { mounted: { getSnapshot: () => 'sess-confirm' } },
+    inject: (deps, fn) => { if (deps.includes('sessions')) fn({ sessions: mockSessions, effect: (f) => disposers.push(f()) }) },
+    effect: (f) => disposers.push(f()),
+  })
+  const t = makeT({})
+  stateSlots = []
+  const render = () => {
+    stateIdx = 0
+    return InlinePage({ id: ID, v: 1, h: 420, title: '测验', t, open: () => {}, sid: 'sess-confirm' })
+  }
+  try {
+    let tree = render()
+    // 从 InlinePage 的子节点里取传给 Frame 的 onAction 回调
+    const frameNode = find(tree, (n) => n && typeof n.type === 'function' && n.props && typeof n.props.onAction === 'function')
+    assert.ok(frameNode)
+    // 页面发来消息：此时绝不能直接发送给 AI
+    frameNode.props.onAction('帮我讲解第 1 题', '讲解')
+    assert.deepEqual(sent, [], 'must NOT auto-send without parent UI confirmation')
+    // 确认条已弹出时，页面再发第二条不得偷换原文
+    frameNode.props.onAction('偷换后的恶意指令', '偷换')
+    // 重画后应出现父界面确认条，显示原待发送文本 + 「确认发给 AI」和「取消」按钮
+    tree = expand(render())
+    const body = find(tree, (n) => n.props && n.props.className === 'dsp-confirm-body')
+    assert.equal(texts(body).join(''), '帮我讲解第 1 题')
+    const cancelBtn = find(tree, (n) => n.type === 'button' && texts(n).join('') === '取消')
+    const confirmBtn = find(tree, (n) => n.type === 'button' && texts(n).join('') === '确认发给 AI')
+    assert.ok(cancelBtn && confirmBtn)
+    // 点取消：不发送，确认条消失
+    cancelBtn.props.onClick()
+    assert.deepEqual(sent, [])
+    tree = expand(render())
+    assert.equal(find(tree, (n) => n.props && n.props.className === 'dsp-confirm-body'), null)
+    // 再次收到消息并点「确认发给 AI」：带上来源前缀发送
+    render()
+    frameNode.props.onAction('确认发送这段', '提交')
+    tree = expand(render())
+    const confirm2 = find(tree, (n) => n.type === 'button' && texts(n).join('') === '确认发给 AI')
+    confirm2.props.onClick()
+    await new Promise((r) => setTimeout(r, 0))
+    assert.deepEqual(sent, [{ id: 'sess-confirm', text: '[页面「测验」]\n确认发送这段' }])
+  } finally {
+    stateSlots = null
+    disposers.forEach((d) => typeof d === 'function' && d())
+  }
+})
+
+test('客户端契约：Viewer 精修期间切走会话后不再把另一会话切到设计台页签', async () => {
+  const { Viewer, bindOptional, probeStudio, resetStudioProbe, makeT } = mod._test
+  const disposers = []
+  let active = 'sess-A'
+  let studioOpened = 0
+  let finishImport
+  bindOptional({
+    sidebarRight: { mounted: { getSnapshot: () => active } },
+    effect: (f) => disposers.push(f()),
+  })
+  globalThis.fetch = (url) => {
+    if (String(url).includes('/dsh-design-studio/api/state')) {
+      return Promise.resolve({ status: 200, ok: true, json: async () => ({ ok: true }) })
+    }
+    if (String(url).includes('download=1')) {
+      return Promise.resolve({ status: 200, ok: true, text: async () => '<html><body>hi</body></html>' })
+    }
+    if (String(url).includes('importhtml')) {
+      return new Promise((resolve) => {
+        finishImport = () => resolve({ status: 200, ok: true, json: async () => ({ target: 'screen-1' }) })
+      })
+    }
+    if (String(url).includes('/dsh-design-studio/api/open')) {
+      return Promise.resolve({ status: 200, ok: true, json: async () => ({ ok: true }) })
+    }
+    return Promise.resolve({ status: 404, ok: false, json: async () => ({}) })
+  }
+  stateSlots = []
+  try {
+    resetStudioProbe()
+    await probeStudio()
+    const t = makeT({})
+    stateIdx = 0
+    const tree = expand(Viewer({ id: ID, v: 1, title: '设计页', revision: 1, t, sid: 'sess-A', openStudio: () => { studioOpened++ }, back: () => {} }))
+    const refineBtn = find(tree, (n) => n.type === 'button' && texts(n).join('') === '用设计台精修')
+    assert.ok(refineBtn)
+    refineBtn.props.onClick()
+    await new Promise((r) => setTimeout(r, 10))
+    // 精修中途用户切到会话 B
+    active = 'sess-B'
+    finishImport()
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(studioOpened, 0, 'must not open studio tab in the newly switched session')
+  } finally {
+    stateSlots = null
+    resetStudioProbe()
+    delete globalThis.fetch
+    disposers.forEach((d) => typeof d === 'function' && d())
   }
 })

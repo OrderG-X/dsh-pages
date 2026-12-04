@@ -20,13 +20,14 @@ const { apply, ROUTE, API, TOOL, CSP, dataDir, wrapPage, safeName } = await impo
 const { injectRuntime } = await import(new URL('../lib/runtime.js', import.meta.url))
 
 const routes = new Map()
+const auth = new Map()
 const tools = new Map()
 let conn = null
 let port = 0
 apply({
   effect: (fn) => fn(),
   webServer: {
-    register: (r) => { routes.set(r.path, r.handler); return () => {} },
+    register: (r) => { auth.set(r.path, r.auth); routes.set(r.path, r.handler); return () => {} },
     getOrigin: () => `http://127.0.0.1:${port}`,
   },
   tools: { register: (t) => tools.set(t.name, t) },
@@ -59,6 +60,10 @@ const tool = tools.get(TOOL)
 
 test('注册了工具和路由', () => {
   assert.ok(tool)
+  assert.equal(auth.size, 8)
+  assert.ok([...auth.values()].every((mode) => mode === 'required'))
+  assert.match(tool.description, /data-dsh-action=/)
+  assert.match(tool.description, /window\.dshSend\(text\)/)
   assert.ok(routes.has(ROUTE))
   for (const k of ['list', 'meta', 'thumb', 'export', 'reveal', 'delete', 'state']) assert.ok(routes.has(API + k), k)
   assert.deepEqual(tool.parameters.required, ['title'])
@@ -124,7 +129,7 @@ test('把门：跨站、外来 Host、别的方法都拒', async () => {
   assert.equal((await get(`${ROUTE}?id=${id}`, { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403)
   assert.equal((await get(`${ROUTE}?id=${id}`, { headers: { host: 'evil.example' } })).status, 403)
   assert.equal((await get(`${ROUTE}?id=${id}`, { headers: { origin: 'http://evil.example' } })).status, 403)
-  assert.equal((await get(`${ROUTE}?id=${id}`, { method: 'POST' })).status, 405)
+  assert.equal((await get(`${ROUTE}?id=${id}`, { method: 'POST', headers: { 'content-type': 'application/json' } })).status, 405)
 })
 
 test('有 DSH 登录服务时听它的', async () => {
@@ -330,4 +335,69 @@ process.send(r.v)`)
   assert.deepEqual(meta.versions.map((x) => x.v), [1, 2, 3, 4, 5, 6, 7])
   const bodies = new Set(meta.versions.slice(1).map((x) => fs.readFileSync(path.join(dataDir(), id, `v${x.v}.html`), 'utf8')))
   assert.equal(bodies.size, 6)
+})
+
+test('所有注册路由都验证 peer；远程 owner 放行，缺少旧鉴权接口时拒绝访问', async () => {
+  const { id } = await tool.execute({ title: 'owner', html: '<p>owner</p>' })
+  const remote = { remoteAddress: '192.0.2.1' }
+  const call = async (route, peer, method = 'GET', headers = {}) => {
+    let status
+    const req = { method, url: route + '?id=' + id, headers: { host: 'lan.example', ...headers }, socket: remote }
+    const res = { writeHead(code) { status = code }, end() {} }
+    await routes.get(route)(req, res, peer)
+    return status
+  }
+  try {
+    conn = { requestRejection: () => 401 }
+    for (const route of routes.keys()) {
+      for (const peer of [null, {}, { principal: { kind: 'guest' } }]) assert.equal(await call(route, peer), 403, route)
+    }
+    const owner = { principal: { kind: 'owner' } }
+    assert.equal(await call(ROUTE, owner), 200)
+    assert.equal(await call(API + 'list', owner), 200)
+    assert.equal(await call(API + 'state', owner, 'POST', { 'content-type': 'text/plain' }), 403)
+    assert.equal(await call(API + 'state', owner, 'POST', { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' }), 403)
+    assert.equal(await call(ROUTE, undefined), 401)
+    conn = {}
+    assert.equal((await get(ROUTE + '?id=' + id)).status, 403)
+    conn = null
+    assert.equal(await call(ROUTE, undefined), 403)
+  } finally { conn = null }
+})
+
+test('本机渲染端口懒启动、并发共用，只认指定页面及版本的一分钟口令，关闭后不可再访问', async (t) => {
+  const { createRenderServer } = await import('../lib/index.js')
+  const listen = t.mock.method(http.Server.prototype, 'listen')
+  const renderer = createRenderServer((_req, res, q) => res.end(q.toString()))
+  t.after(() => renderer.close())
+  assert.equal(listen.mock.callCount(), 0)
+  const id = 'abcdef-12345678'
+  const [url, other] = (await Promise.all([renderer.url(id, 3, 'dark', true), renderer.url(id, 3, 'light')])).map((u) => new URL(u))
+  assert.equal(listen.mock.callCount(), 1)
+  assert.equal(url.origin, other.origin)
+  assert.notEqual(url.searchParams.get('k'), other.searchParams.get('k'))
+  assert.equal(url.hostname, '127.0.0.1')
+  assert.equal(url.pathname, '/page')
+  const valid = await fetch(url)
+  assert.equal(valid.status, 200)
+  assert.match(await valid.text(), /theme=dark&full=1/)
+  for (const [name, value] of [['k', ''], ['id', 'abcdef-87654321'], ['v', '4']]) {
+    const changed = new URL(url)
+    changed.searchParams.set(name, value)
+    assert.equal((await fetch(changed)).status, 403)
+  }
+  assert.equal((await fetch(new URL('/dsh-pages/api/list', url))).status, 404)
+  assert.equal((await fetch(url, { method: 'POST' })).status, 405)
+  const wrongHost = await new Promise((resolve, reject) => {
+    http.get(url, { headers: { host: 'evil.example' } }, (r) => { r.resume(); resolve(r.statusCode) }).on('error', reject)
+  })
+  assert.equal(wrongHost, 403)
+  conn = { requestRejection: () => 401 }
+  try { assert.equal((await get(ROUTE + url.search)).status, 401) } finally { conn = null }
+  const now = Date.now()
+  const clock = t.mock.method(Date, 'now', () => now + 60_000)
+  try { assert.equal((await fetch(url)).status, 403) } finally { clock.mock.restore() }
+  await renderer.close()
+  await assert.rejects(fetch(url))
+  await assert.rejects(renderer.url(id, 3, 'light'), /closed/)
 })

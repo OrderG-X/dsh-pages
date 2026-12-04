@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 
-const { createBrowser } = await import(new URL('../lib/browser.js', import.meta.url))
+const { createBrowser, frameReader } = await import(new URL('../lib/browser.js', import.meta.url))
 
 /** 假浏览器：收到指令过 delay 毫秒才回话 */
 function fakeLaunch(delay) {
@@ -74,6 +74,7 @@ function pageLaunch(log, { pid = 1, killDelay = 1 } = {}) {
         const r = (result) => output.write(JSON.stringify({ id: msg.id, result }) + '\0')
         if (msg.method === 'Target.createTarget') r({ targetId: 'T1' })
         else if (msg.method === 'Target.attachToTarget') r({ sessionId: 'S1' })
+        else if (msg.method === 'Target.closeTarget' && log.closeTarget) log.closeTarget(() => r({ success: true }))
         else if (msg.method === 'Page.navigate') {
           r({ frameId: 'T1' })
           setTimeout(() => output.write(JSON.stringify({ method: 'Page.loadEventFired', sessionId: 'S1', params: {} }) + '\0'), 2)
@@ -128,4 +129,43 @@ test('关浏览器（Windows）：taskkill 还没杀完时来的新任务，等�
     assert.equal(during, 'ran')
     assert.equal(opened(), 2)
   } finally { b.destroy(); await wait(200) }
+})
+
+test('管道消息按字节限制，支持多条和分帧，超限只报告一次', () => {
+  const seen = [], errors = []
+  const max = Buffer.byteLength('{"t":"中"}')
+  const read = frameReader((msg) => seen.push(msg), (e) => errors.push(e), max)
+  const bytes = Buffer.from('{"t":"中"}\0{}\0')
+  for (const byte of bytes) read(Buffer.from([byte]))
+  read(Buffer.from('{}\0{}\0bad\0'))
+  assert.deepEqual(seen, [{ t: '中' }, {}, {}, {}])
+  read(Buffer.alloc(max, 97))
+  read(Buffer.from('b'))
+  read(Buffer.from('{}\0'))
+  assert.equal(errors.length, 1)
+  assert.match(errors[0].message, /size limit/)
+  assert.equal(seen.length, 4)
+  const oversized = frameReader(assert.fail, (e) => errors.push(e), 3)
+  oversized(Buffer.from('1234\0'))
+  assert.equal(errors.length, 2)
+})
+
+test('三个标签页都在等待关闭确认时，第四个请求仍在队列中', async () => {
+  const log = [], acknowledgements = []
+  let blocked
+  const waiting = new Promise((resolve) => { blocked = resolve })
+  log.closeTarget = (ack) => {
+    acknowledgements.push(ack)
+    if (acknowledgements.length === 3) blocked()
+  }
+  const { launch } = pageLaunch(log)
+  const browser = createBrowser({ bin: '/fake', launch, platform: 'linux' })
+  const jobs = Array.from({ length: 4 }, () => browser.withPage({ url: async () => 'http://localhost', w: 50, h: 50 }, (page) => page.url))
+  try {
+    await waiting
+    assert.equal(log.filter((m) => m === 'Target.createTarget').length, 3)
+    log.closeTarget = (ack) => ack()
+    for (const ack of acknowledgements) ack()
+    assert.deepEqual(await Promise.all(jobs), Array(4).fill('http://localhost'))
+  } finally { browser.destroy() }
 })
