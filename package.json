@@ -7,6 +7,8 @@
   },
   "description": "Pages for DeepSeek Harness: the model turns an answer into a live web page inside the chat (from 10 built-in templates or written by hand), with buttons that send actions back to the AI, light/dark sync, versions, self-check, full-size sidebar view, one-click Design Studio handoff, and PNG / PDF / HTML export.",
   "license": "MIT",
+  "author": "OrderG-X",
+  "homepage": "https://github.com/OrderG-X/dsh-pages",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/OrderG-X/dsh-pages.git"

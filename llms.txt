@@ -1,0 +1,22 @@
+# DSH Pages
+
+> DeepSeek Harness (DSH) plugin that puts live HTML pages in chat, with 10 built-in templates, version history, self-check, and PNG, PDF, and HTML export.
+
+- Package: [`@orderg-x/dsh-pages`](https://www.npmjs.com/package/@orderg-x/dsh-pages)
+- Repository version: `0.4.0`
+- Repository: https://github.com/OrderG-X/dsh-pages
+- Author: OrderG-X
+- License: MIT
+
+## Install
+
+In DSH, open Plugins → Add plugin, enter `@orderg-x/dsh-pages`, and restart DSH.
+
+## Tools
+
+- `show_page` creates a live page from HTML or a built-in template. Pass the existing `page_id` to save a new version.
+
+## Docs
+
+- [中文文档](https://github.com/OrderG-X/dsh-pages/blob/main/README.md)
+- [English documentation](https://github.com/OrderG-X/dsh-pages/blob/main/README.en.md)

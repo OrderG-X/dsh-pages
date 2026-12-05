@@ -3,8 +3,9 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
+import { EventEmitter, getEventListeners } from 'node:events'
 import { PassThrough } from 'node:stream'
+import { userInfo } from 'node:os'
 
 const { createBrowser, frameReader } = await import(new URL('../lib/browser.js', import.meta.url))
 
@@ -53,15 +54,17 @@ test('浏览器还在开（进程有了、还没回话）：第二个来的也�
 })
 
 /** 会走完 withPage 的假浏览器：log 记下收到的指令、强杀信号；log.stuck 时不理 Browser.close（只能强杀） */
-function pageLaunch(log, { pid = 1, killDelay = 1 } = {}) {
+function pageLaunch(log, { pid = 4242, killDelay = 1 } = {}) {
   let opened = 0
-  const launch = () => {
+  const launch = (_bin, _args, opts) => {
+    log.env = opts.env
     opened++
     const p = new EventEmitter()
     const input = new PassThrough()
     const output = new PassThrough()
     p.pid = pid
     p.stdio = [null, null, null, input, output]
+    log.output = output
     p.kill = (sig) => { log.killed = sig || 'SIGTERM'; setTimeout(() => p.emit('exit', 0), killDelay) }
     let buf = ''
     input.on('data', (c) => {
@@ -77,7 +80,8 @@ function pageLaunch(log, { pid = 1, killDelay = 1 } = {}) {
         else if (msg.method === 'Target.closeTarget' && log.closeTarget) log.closeTarget(() => r({ success: true }))
         else if (msg.method === 'Page.navigate') {
           r({ frameId: 'T1' })
-          setTimeout(() => output.write(JSON.stringify({ method: 'Page.loadEventFired', sessionId: 'S1', params: {} }) + '\0'), 2)
+          if (log.onNavigate) log.onNavigate()
+          else setTimeout(() => output.write(JSON.stringify({ method: 'Page.loadEventFired', sessionId: 'S1', params: {} }) + '\0'), 2)
         } else if (msg.method === 'Browser.close') { r({}); if (!log.stuck) setTimeout(() => p.emit('exit', 0), 1) }
         else r({})
       }
@@ -121,13 +125,21 @@ test('关浏览器：不肯自己退的到点强杀；关的途中新来的等�
 test('关浏览器（Windows）：taskkill 还没杀完时来的新任务，等旧的退了再开一个', async () => {
   const log = []
   const { launch, opened } = pageLaunch(log, { killDelay: 150 })
-  const b = createBrowser({ bin: '/fake/chrome', launch, platform: 'win32', idleMs: 10, log: () => {} })
+  const taskkills = []
+  const run = (cmd, args, done) => {
+    taskkills.push([cmd, ...args])
+    done(new Error('simulated'))
+  }
+  const b = createBrowser({ bin: '/fake/chrome', launch, platform: 'win32', idleMs: 10, run })
   try {
     await b.withPage({ url: 'http://127.0.0.1:9/a.html', w: 100, h: 100 }, async () => 'x')
     await wait(60)
     const during = await b.withPage({ url: 'http://127.0.0.1:9/b.html', w: 100, h: 100 }, async () => 'ran').catch((e) => e.message)
     assert.equal(during, 'ran')
     assert.equal(opened(), 2)
+    assert.deepEqual(taskkills[0], ['taskkill', '/pid', '4242', '/T', '/F'])
+    assert.equal(log.killed, 'SIGTERM')
+    assert.equal(log.env.USERPROFILE, userInfo().homedir)
   } finally { b.destroy(); await wait(200) }
 })
 
@@ -168,4 +180,60 @@ test('三个标签页都在等待关闭确认时，第四个请求仍在队列�
     for (const ack of acknowledgements) ack()
     assert.deepEqual(await Promise.all(jobs), Array(4).fill('http://localhost'))
   } finally { browser.destroy() }
+})
+
+const pageOptions = { url: 'http://127.0.0.1/test', w: 100, h: 100 }
+
+test('取消排队的页面不调用惰性 URL，也不占用下一个名额', { timeout: 2000 }, async (t) => {
+  const log = []
+  const b = createBrowser({ bin: '/fake/chrome', launch: pageLaunch(log).launch, platform: 'linux' })
+  t.after(() => b.destroy())
+  const gate = Promise.withResolvers()
+  const active = Array.from({ length: 3 }, () => b.withPage(pageOptions, () => gate.promise))
+  const ctl = new AbortController()
+  const queued = b.withPage({ ...pageOptions, url: assert.fail, signal: ctl.signal }, assert.fail)
+  const following = b.withPage(pageOptions, () => 'next')
+  try {
+    ctl.abort(new Error('queued cancellation'))
+    await assert.rejects(queued, /queued cancellation/)
+    assert.equal(getEventListeners(ctl.signal, 'abort').length, 0)
+  } finally {
+    gate.resolve()
+    await Promise.all(active)
+  }
+  assert.equal(await following, 'next')
+})
+
+test('取消等待页面载入时关闭目标，移除监听并释放名额', { timeout: 2000 }, async (t) => {
+  const navigating = Promise.withResolvers()
+  const log = []
+  log.onNavigate = navigating.resolve
+  const b = createBrowser({ bin: '/fake/chrome', launch: pageLaunch(log).launch, platform: 'linux' })
+  t.after(() => b.destroy())
+
+  const ctl = new AbortController()
+  const job = b.withPage({ ...pageOptions, signal: ctl.signal }, assert.fail)
+  await navigating.promise
+  ctl.abort(new Error('load cancelled'))
+  await assert.rejects(job, /load cancelled/)
+  assert.equal(getEventListeners(ctl.signal, 'abort').length, 0)
+  assert.ok(log.includes('Target.closeTarget'))
+  log.onNavigate = null
+  assert.equal(await b.withPage(pageOptions, () => 'ready'), 'ready')
+})
+
+test('CDP 管道断开时拒绝活跃任务，下一次打开新进程', { timeout: 2000 }, async (t) => {
+  const log = []
+  const { launch, opened } = pageLaunch(log)
+  const b = createBrowser({ bin: '/fake/chrome', launch, platform: 'linux' })
+  t.after(() => b.destroy())
+
+  const job = b.withPage(pageOptions, () => {
+    log.output.emit('error', new Error('broken CDP pipe'))
+    return new Promise(() => {})
+  })
+  await assert.rejects(job, /broken CDP pipe/)
+  assert.ok(log.includes('Browser.close'))
+  assert.equal(await b.withPage(pageOptions, () => 'recovered'), 'recovered')
+  assert.equal(opened(), 2)
 })
