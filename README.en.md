@@ -179,7 +179,7 @@ client   turnTail slot (page / thumbnail card under the reply) · toolview slot 
 
 ```sh
 npm test                                          # server, client, templates, check (uses a real browser when Chrome / Edge is available)
-node e2e/e2e-pages.mjs --dsh 0.2.1-rc.3 [--light] # installs a temporary DSH web build + a fake model + headless Chrome and runs the whole flow
+node e2e/e2e-pages.mjs [--light] # runs the full flow against a temporary DSH web build (defaults to latest), a fake model, and headless Chrome
 ```
 
 ## Verified

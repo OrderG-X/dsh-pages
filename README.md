@@ -181,7 +181,7 @@
 
 ```sh
 npm test                                          # 服务端、客户端、模板、体检（有 Chrome / Edge 时用真浏览器）
-node e2e/e2e-pages.mjs --dsh 0.2.1-rc.3 [--light] # 临时装一个 DSH 网页版 + 假模型 + 无头 Chrome，整套走一遍
+node e2e/e2e-pages.mjs [--light] # 临时安装 DSH 网页版（默认 latest），用假模型和无头 Chrome 走完整流程
 ```
 
 ## 已验证
