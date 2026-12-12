@@ -2,6 +2,14 @@
 
 本文件汇总 `dsh-pages` 历次正式发布记录，完整安装包与附件见 [GitHub Releases](https://github.com/OrderG-X/dsh-pages/releases)。
 
+## [v0.4.2](https://github.com/OrderG-X/dsh-pages/releases/tag/v0.4.2) — 修复页面保存顺序，保护已有数据（2026-12-12）
+
+- 旧保存请求晚到时，不再覆盖最后一次编辑；未确认的改动会保留供重试。
+- 读取已有状态失败时，编辑和重置均保留原文件，不以空数据覆盖。
+- 把 DSH 网页版端到端测试接入 CI，覆盖以上两种情况。
+
+Pages preserves the latest edit when an older save arrives late, and refuses to overwrite existing state if it cannot read it. Browser end-to-end tests cover both cases.
+
 ## [v0.4.1](https://github.com/OrderG-X/dsh-pages/releases/tag/v0.4.1) — 无头浏览器内核对齐与元信息规整（2026-12-05）
 
 - 与 `dsh-video-preview` 统一 `lib/browser.js` 无头 Chromium CDP 管道内核，补齐请求取消、监听清理、名额释放与断管恢复保护及对应回归单测。
