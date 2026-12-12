@@ -408,6 +408,7 @@ try {
     const findCheckbox = (expr) => frameEval(V2, expr)
     const clickCheckbox = `(() => { const c = document.querySelector('#cheap'); if (!c) return null; c.click(); return c.checked })()`
     await page(`(() => {
+      window.__dspBeforeSaveTestReload = true
       const original = window.fetch
       window.fetch = function (input, init) {
         if (typeof input === 'string' && input.endsWith('/dsh-pages/api/state') && !init?.keepalive && !window.__heldPagesSave) {
@@ -427,7 +428,7 @@ try {
     const latest = await findCheckbox(clickCheckbox)
     await sleep(100)
     await chrome.cdp('Page.reload', {}, sessionId)
-    const reloaded = await until(`!!(${INLINE})`, 60000)
+    const reloaded = await until(`!window.__dspBeforeSaveTestReload && !!(${INLINE})`, 60000)
     const late = reloaded && await page(`fetch(${JSON.stringify(stateApi)}, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: ${JSON.stringify(held)} }).then((r) => r.status)`)
     let visible
     for (let i = 0; i < 20 && visible !== true; i++) {
@@ -453,49 +454,64 @@ try {
     }
   }
 
-  // ⑦b 同一页同时开在对话里和右侧栏：右侧栏里取消勾选 → 对话里那份（页面没听 storage 事件）鼠标一移进去就重载成新的
-  // 两个框地址一样：在每个框里量 innerWidth，和外面量的框宽对上，分出哪个是哪个
-  const frameEvalAll = async (urlPart, expression) => {
+  // ⑦b 只在右侧框里取消勾选，再核对对话框及磁盘。不要为选框而在每个候选框执行点击。
+  const evalFrame = async (id, expression) => {
+    const { sessionId: s2 } = await chrome.cdp('Target.attachToTarget', { targetId: id, flatten: true })
+    try {
+      const r = await chrome.cdp('Runtime.evaluate', { expression, returnByValue: true }, s2)
+      return r.exceptionDetails ? undefined : r.result?.value
+    } finally {
+      await chrome.cdp('Target.detachFromTarget', { sessionId: s2 }).catch(() => {})
+    }
+  }
+  const widths = async () => page(`(() => {
+    const side = document.querySelector('iframe.dsp-full')
+    const inline = ${INLINE}
+    if (!side || !inline || side.getBoundingClientRect().height < 200) return null
+    return [inline, side].map(f => Math.round(f.getBoundingClientRect().width))
+  })()`)
+  const selectFrames = async (want) => {
+    if (!want || Math.abs(want[0] - want[1]) <= 4) return null
     const { targetInfos } = await chrome.cdp('Target.getTargets')
     const out = []
-    for (const t of targetInfos.filter((x) => x.type === 'iframe' && x.url.includes(urlPart))) {
-      const { sessionId: s2 } = await chrome.cdp('Target.attachToTarget', { targetId: t.targetId, flatten: true })
-      try {
-        const r = await chrome.cdp('Runtime.evaluate', { expression: `[innerWidth, ${expression}]`, returnByValue: true }, s2)
-        if (r.result && r.result.value) out.push(r.result.value)
-      } finally {
-        chrome.cdp('Target.detachFromTarget', { sessionId: s2 }).catch(() => {})
-      }
+    for (const t of targetInfos.filter(t => t.type === 'iframe' && t.url.includes(V2))) {
+      const info = await evalFrame(t.targetId, "[innerWidth, document.querySelector('#cheap')?.checked]").catch(() => null)
+      if (info && typeof info[1] === 'boolean') out.push({ id: t.targetId, width: info[0], checked: info[1] })
     }
-    return out
+    const hits = want.map(w => out.filter(x => Math.abs(x.width - w) <= 2))
+    return hits.every(a => a.length === 1) ? hits.map(([x]) => x) : null
   }
+  const readCheap = () => { try { return JSON.parse(fs.readFileSync(stateFile, 'utf8')).cheap } catch { return undefined } }
   await page(`${OPEN_RIGHT}.click()`)
-  const widths = await until(`(() => { const f = document.querySelector('iframe.dsp-full'); const i = [...document.querySelectorAll('.dsp-tail .dsp-inline iframe.dsp-frame')].pop(); if (!f || !i || f.getBoundingClientRect().height < 200) return false; return [Math.round(i.getBoundingClientRect().width), Math.round(f.getBoundingClientRect().width)] })()`, 15000)
-  await sleep(1500)
-  const pick = async (w, expression) => {
-    for (let i = 0; i < 20; i++) {
-      const hit = (await frameEvalAll(V2, expression).catch(() => [])).find((x) => Math.abs(x[0] - w) <= 2)
-      if (hit) return hit[1]
-      await sleep(300)
-    }
-    return undefined
+  let initial, want
+  for (let i = 0; i < 35; i++) {
+    want = await widths()
+    initial = await selectFrames(want)
+    if (initial?.every(f => f.checked === true) && readCheap() === '1') break
+    await sleep(250)
   }
-  let synced = false, sideOff, inlineBefore, inlineAfter
-  if (widths && widths[0] !== widths[1]) {
-    sideOff = await pick(widths[1], `(() => { const c = document.getElementById('cheap'); c.click(); return c.checked })()`)
-    await sleep(800)
-    inlineBefore = await pick(widths[0], `document.getElementById('cheap').checked`)
-    await pick(widths[0], `(document.dispatchEvent(new Event('pointerover')), true)`)
-    for (let i = 0; i < 20 && inlineAfter !== false; i++) {
-      await sleep(300)
-      inlineAfter = await pick(widths[0], `document.getElementById('cheap') && document.getElementById('cheap').checked`)
+  let sideOff, inlineAfter, sideAfter
+  if (initial?.every(f => f.checked === true) && readCheap() === '1') {
+    sideOff = await evalFrame(initial[1].id, `(() => {
+      const c = document.querySelector('#cheap')
+      if (!c?.checked || Math.abs(innerWidth - ${want[1]}) > 2 || !location.search.includes(${JSON.stringify(V2)})) return null
+      c.click()
+      return c.checked
+    })()`)
+    const waitTo = Date.now() + 5000
+    while (readCheap() !== '0' && Date.now() < waitTo) await sleep(100)
+    await evalFrame(initial[0].id, `Math.abs(innerWidth - ${want[0]}) <= 2 && document.dispatchEvent(new Event('pointerover'))`).catch(() => {})
+    for (let i = 0; i < 25; i++) {
+      const current = await selectFrames(await widths())
+      ;[inlineAfter, sideAfter] = (current || []).map(f => f.checked)
+      if (inlineAfter === false && sideAfter === false) break
+      await sleep(250)
     }
-    let st = null
-    try { st = JSON.parse(fs.readFileSync(stateFile, 'utf8')) } catch {}
-    synced = sideOff === false && inlineAfter === false && st && st.cheap === '0'
   }
   await shot('6b-two-views')
-  check('对话里和右侧栏同时开着：右侧改了，对话里那份一回去就是新的', synced, `${JSON.stringify(widths)} / 右侧 ${sideOff} / 对话里 ${inlineBefore} → ${inlineAfter}`)
+  check('对话里和右侧栏同时开着：右侧改了，对话里那份一回去就是新的',
+    sideOff === false && inlineAfter === false && sideAfter === false && readCheap() === '0',
+    JSON.stringify({ want, before: initial?.map(f => f.checked), sideOff, inlineAfter, sideAfter, stored: readCheap() }))
 
   // ⑧ 手机宽度：对话里的页面不撑出横向滚动，标题栏按钮都在屏幕里，「在右侧打开」能看到整页
   await chrome.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }, sessionId)
