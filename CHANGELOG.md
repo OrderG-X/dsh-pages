@@ -2,6 +2,13 @@
 
 本文件汇总 `dsh-pages` 历次正式发布记录，完整安装包与附件见 [GitHub Releases](https://github.com/OrderG-X/dsh-pages/releases)。
 
+## [v0.4.3](https://github.com/OrderG-X/dsh-pages/releases/tag/v0.4.3) — 兼容 DSH 0.3.0-rc.1（2026-12-12）
+
+- 保留现有 DSH 0.1 / 0.2 兼容范围，只增加实测通过的 0.3.0-rc.1。
+- 在 macOS 和 Windows 上各通过 37 项浏览器端到端测试，覆盖页面生成、版本切换、勾选保存和侧栏同步。
+
+Supports DSH 0.3.0-rc.1 without changing the existing compatibility ranges. Browser tests on macOS and Windows cover creation, versions, saved state and sidebar syncing.
+
 ## [v0.4.2](https://github.com/OrderG-X/dsh-pages/releases/tag/v0.4.2) — 修复页面保存顺序，保护已有数据（2026-12-12）
 
 - 旧保存请求晚到时，不再覆盖最后一次编辑；未确认的改动会保留供重试。
