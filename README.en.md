@@ -25,7 +25,7 @@ Common page types (reports, comparisons, checklists, dashboards, timelines, flas
 >
 > **Use it for:** "Make that into a page", "Build me a mortgage calculator", "Compare these three phones" — whenever a page is clearer than a paragraph of text.
 >
-> **Install:** on the DSH Plugins page, click Add plugin and enter `@orderg-x/dsh-pages` (an npm package; if npm can't be reached it switches to a mirror in China automatically), then restart DSH. Works on DSH 0.2.2 and 0.2.3.
+> **Install:** on the DSH Plugins page, click Add plugin and enter `@orderg-x/dsh-pages` (an npm package; if npm can't be reached it switches to a mirror in China automatically), then restart DSH. Works on DSH 0.2.2 and 0.2.3. Page creation, version switching, saving, and reopening have also been tested in the DSH 0.3.0-rc.1 web app.
 
 ## Install
 
