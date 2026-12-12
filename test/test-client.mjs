@@ -500,3 +500,108 @@ test('客户端契约：Viewer 精修期间切走会话后不再把另一会话�
     disposers.forEach((d) => typeof d === 'function' && d())
   }
 })
+
+// 独立的客户端、新窗口生命周期和可控的应答顺序，不访问真实磁盘或网络。
+function stateHarness() {
+  const listeners = {}, requests = [], timers = new Map()
+  let client, nextTimer = 0
+  const win = {
+    __ModuleLoader__: { load: ({ factory }) => { client = factory(() => react) } },
+    addEventListener: (name, fn) => { listeners[name] = fn },
+  }
+  const post = (url, opts) => new Promise((resolve) => {
+    requests.push({
+      ...JSON.parse(opts.body), keepalive: opts.keepalive,
+      reply: (ok) => resolve({ ok, status: ok ? 200 : 500, json: async () => ok ? { ok: true } : { error: 'disk' } }),
+    })
+  })
+  const set = (fn, ms) => { timers.set(++nextTimer, { fn, ms }); return nextTimer }
+  new Function('window', 'fetch', 'setTimeout', 'clearTimeout', src)(win, post, set, (n) => timers.delete(n))
+  return { ...client._test, requests, timers, listeners }
+}
+
+test('慢保存失败：后面的改动已要求立即提交，也不能让旧重试覆盖新值', async () => {
+  const { saveState, flushState, requests, timers } = stateHarness()
+  saveState(ID, { set: { name: '旧', keep: '保留', drop: '删除' } })
+  const first = flushState(ID)
+  saveState(ID, { set: { name: '新' }, del: ['drop'] })
+  const latest = flushState(ID)
+  await new Promise((r) => setImmediate(r))
+  assert.equal(requests.length, 1)
+  requests[0].reply(false)
+  await new Promise((r) => setImmediate(r))
+  assert.equal(requests.length, 2)
+  assert.deepEqual(requests[1].ops, { clear: false, set: { name: '新', keep: '保留' }, del: ['drop'] })
+  requests[1].reply(true)
+  assert.equal(await latest, true)
+  await first
+  assert.equal(timers.size, 0)
+})
+
+test('pagehide 累积在途、待发和删除；模拟新包先到、旧包后到', async () => {
+  const { saveState, flushState, requests, timers, listeners } = stateHarness()
+  saveState(ID, { set: { a: '1', b: '1', c: '1' } })
+  const old = flushState(ID)
+  saveState(ID, { set: { b: '2' }, del: ['c'] })
+  listeners.pagehide()
+  assert.equal(requests.length, 2)
+  const [a, b] = requests
+  assert.equal(a.keepalive, false)
+  assert.equal(b.keepalive, true)
+  assert.match(b.writer, /^[0-9a-f]{32}$/)
+  assert.equal(a.writer, b.writer)
+  assert.ok(a.seq > 0 && b.seq > a.seq)
+  assert.deepEqual(b.ops, { clear: false, set: { a: '1', b: '2' }, del: ['c'] })
+  b.reply(true)
+  assert.equal(await flushState(ID), true)
+  a.reply(false)
+  await old
+  assert.equal(timers.size, 0)
+  assert.equal(await flushState(ID), true)
+  assert.equal(requests.length, 2)
+})
+
+test('后退缓存恢复时重发未确认包，旧回调不阻塞或顶掉后续编辑', async () => {
+  const { saveState, flushState, requests, timers, listeners } = stateHarness()
+  saveState(ID, { set: { old: '1' } })
+  const old = flushState(ID)
+  listeners.pagehide()
+  assert.equal(requests[1].keepalive, true)
+  assert.deepEqual(requests[1].ops, requests[0].ops)
+  listeners.pageshow({ persisted: false })
+  assert.equal(requests.length, 2)
+  listeners.pageshow({ persisted: true })
+  assert.equal(requests[2].keepalive, false)
+  assert.ok(requests[2].seq > requests[1].seq)
+  saveState(ID, { clear: true, set: { new: '2' } })
+  const latest = flushState(ID)
+  requests[1].reply(false)
+  requests[0].reply(true)
+  await old
+  requests[2].reply(false)
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(requests[3].ops, { clear: true, set: { new: '2' }, del: [] })
+  requests[3].reply(true)
+  assert.equal(await latest, true)
+  assert.equal(timers.size, 0)
+})
+
+test('连续三次失败停止自动重试，显示提示并保留原增量供手动重试', async () => {
+  const { saveState, flushState, requests, timers, InlinePage, Viewer, makeT } = stateHarness()
+  const props = { id: ID, v: 1, title: '试页', t: makeT({}) }
+  const retry = (render) => find(expand(render(props)), (n) => n.type === 'button' && texts(n).join('') === '重试保存')
+  saveState(ID, { set: { a: '1' } })
+  for (let i = 0; i < 3; ++i) {
+    const done = flushState(ID)
+    requests[i].reply(false)
+    assert.equal(await done, false)
+    assert.equal(timers.size, i === 2 ? 0 : 1)
+  }
+  assert.ok(retry(Viewer))
+  const done = retry(InlinePage).props.onClick()
+  assert.deepEqual(requests[3].ops, requests[0].ops)
+  requests[3].reply(true)
+  assert.equal(await done, true)
+  assert.equal(retry(InlinePage), null)
+  assert.equal(retry(Viewer), null)
+})
