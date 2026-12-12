@@ -25,7 +25,7 @@
 >
 > **什么时候用**：「做成一页给我看」「做个房贷计算器」「三款手机对比一下」——看一页比读一段字清楚的时候。
 >
-> **安装**：DSH「插件」页 →「添加插件」，填 `@orderg-x/dsh-pages`（npm 包，连不上 npm 会自动换国内镜像），重启 DSH。DSH 0.2.2 / 0.2.3 都能用。
+> **安装**：DSH「插件」页 →「添加插件」，填 `@orderg-x/dsh-pages`（npm 包，连不上 npm 会自动换国内镜像），重启 DSH。DSH 0.2.2 / 0.2.3 都能用。 另外已在 DSH 0.3.0-rc.1 的网页版实测页面生成、版本切换、保存与重开。
 >
 > **English:** a DeepSeek Harness (DSH) plugin. The model calls `show_page` to turn an answer into a web page that lives right in the chat — either by filling one of 10 built-in templates (report, compare, checklist, dashboard, timeline, flashcards, quiz, flow, mind map, roadmap: the model writes only the content) or by writing a full page, which picks up the same design automatically. Pages are interactive, following DSH's light/dark theme, versioned (edit → v2, flip back anytime), checked automatically in a headless browser after saving, opened full-size in the right sidebar, and exported to PNG / PDF / HTML. Buttons on a page can hand the action back to the AI, and the sidebar can hand the whole page to Design Studio. Install: on the DSH Plugins page, click Add plugin and enter `@orderg-x/dsh-pages`, then restart DSH.
 
