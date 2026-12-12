@@ -402,6 +402,57 @@ try {
   }
   check('重开 DSH，页面里还勾着（localStorage 按页面存着）', still === true, `${kept} / ${still}`)
 
+  // ⑦a 真浏览器卸载时的状态修复：在测试页暂扣旧请求，重载后再把原请求送到真实 DSH。
+  if (!OWN_HTML && still === true) {
+    const stateApi = '/dsh-pages/api/state'
+    const findCheckbox = (expr) => frameEval(V2, expr)
+    const clickCheckbox = `(() => { const c = document.querySelector('#cheap'); if (!c) return null; c.click(); return c.checked })()`
+    await page(`(() => {
+      const original = window.fetch
+      window.fetch = function (input, init) {
+        if (typeof input === 'string' && input.endsWith('/dsh-pages/api/state') && !init?.keepalive && !window.__heldPagesSave) {
+          window.__heldPagesSave = init.body
+          return new Promise(() => {})
+        }
+        return original.apply(this, arguments)
+      }
+      return true
+    })()`)
+    const older = await findCheckbox(clickCheckbox)
+    const held = await until('window.__heldPagesSave || false', 8000, 50)
+    if (!held || older !== false) throw new Error('没截获浏览器的旧保存')
+    const oldOps = JSON.parse(held)
+    // 测试用独立数据；让磁盘上初值与浏览器最后一笔不同，排除没保存却碰巧读回相同值。
+    fs.writeFileSync(stateFile, JSON.stringify({ cheap: '0', untouched: 'acceptance-fixture' }))
+    const latest = await findCheckbox(clickCheckbox)
+    await sleep(100)
+    await chrome.cdp('Page.reload', {}, sessionId)
+    const reloaded = await until(`!!(${INLINE})`, 60000)
+    const late = reloaded && await page(`fetch(${JSON.stringify(stateApi)}, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: ${JSON.stringify(held)} }).then((r) => r.status)`)
+    let visible
+    for (let i = 0; i < 20 && visible !== true; i++) {
+      visible = await findCheckbox("document.querySelector('#cheap')?.checked").catch(() => null)
+      if (visible !== true) await sleep(250)
+    }
+    const afterSave = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+    check('真实浏览器重载后，晚到的旧保存不回退新值，无关数据仍在',
+      latest === true && oldOps.ops?.set?.cheap === '0' && late === 200 && visible === true &&
+      afterSave.cheap === '1' && afterSave.untouched === 'acceptance-fixture',
+      JSON.stringify({ latest, late, visible, afterSave }))
+    const good = fs.readFileSync(stateFile)
+    const damaged = Buffer.from('{"keep":"acceptance-fixture"', 'utf8')
+    const tryState = (ops) => page(`fetch(${JSON.stringify(stateApi)}, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: ${JSON.stringify(JSON.stringify({ id: pageId, ops }))} }).then((r) => r.status)`)
+    try {
+      fs.writeFileSync(stateFile, damaged)
+      const changed = await tryState({ set: { cheap: '0' } })
+      const reset = await tryState({ clear: true })
+      check('真实 DSH 拒绝对读坏状态做修改或重置，原始字节没变',
+        changed === 500 && reset === 500 && fs.readFileSync(stateFile).equals(damaged), `${changed} / ${reset}`)
+    } finally {
+      fs.writeFileSync(stateFile, good)
+    }
+  }
+
   // ⑦b 同一页同时开在对话里和右侧栏：右侧栏里取消勾选 → 对话里那份（页面没听 storage 事件）鼠标一移进去就重载成新的
   // 两个框地址一样：在每个框里量 innerWidth，和外面量的框宽对上，分出哪个是哪个
   const frameEvalAll = async (urlPart, expression) => {
