@@ -282,6 +282,98 @@ test('页面存的 localStorage：只认字符串、有上限、要同源 JSON�
   assert.ok(!(await get(`${ROUTE}?id=${id}&download=1`)).body.includes('u003cb'))
 })
 
+test('首次保存、重置和正常渲染照常；损坏或格式不对时不运行页面，也不覆盖旧字节', async () => {
+  const { id } = await tool.execute({ title: '清单', html: '<p>checklist-marker</p>' })
+  const file = path.join(dataDir(), id, 'state.json')
+  const route = `${ROUTE}?id=${id}`
+  const update = (ops) => post(API + 'state', { id, ops })
+  assert.equal((await get(route)).status, 200)
+  assert.equal((await update({ clear: true })).status, 200)
+  assert.equal((await update({ set: { keep: 'yes' } })).status, 200)
+  assert.match((await get(route)).body, /"keep":"yes"/)
+  for (const bad of ['{"x":', 'null', '[]', '3', '{"key":false}', Buffer.from([123, 34, 120, 34, 58, 34, 255, 34, 125])]) {
+    fs.writeFileSync(file, bad)
+    const page = await get(route)
+    assert.equal(page.status, 500)
+    assert.equal(page.headers['content-security-policy'], CSP)
+    assert.match(page.body, /无法读取/)
+    assert.doesNotMatch(page.body, /<script|checklist-marker/)
+    assert.equal((await get(route, { method: 'HEAD' })).body, '')
+    assert.match((await get(route + '&download=1')).body, /checklist-marker/)
+    for (const ops of [{ set: { next: '1' } }, { clear: true }]) {
+      const r = await update(ops)
+      assert.equal(r.status, 500)
+      assert.match(JSON.parse(r.body).error, /无法保存/)
+      assert.deepEqual(fs.readFileSync(file), Buffer.from(bad))
+    }
+  }
+})
+
+test('读写故障不回显系统路径、不覆盖旧数据、不吞掉重试序号', async (t) => {
+  const { id } = await tool.execute({ title: '重试', html: '<p>retry</p>' })
+  const file = path.join(dataDir(), id, 'state.json')
+  const update = (seq, ops) => post(API + 'state', { id, writer: 'a'.repeat(32), seq, ops })
+  const old = Buffer.from('{"other":"保留"}')
+  fs.writeFileSync(file, old)
+  let failure = 'EACCES'
+  const read = fs.promises.readFile.bind(fs.promises)
+  const rename = fs.promises.rename.bind(fs.promises)
+  t.mock.method(fs.promises, 'readFile', async (p, ...args) => {
+    if (p === file && failure && failure !== 'ENOSPC') throw Object.assign(Error('private-path: ' + p), { code: failure })
+    return read(p, ...args)
+  })
+  t.mock.method(fs.promises, 'rename', async (from, to) => {
+    if (to === file && failure === 'ENOSPC') throw Object.assign(Error('private-path: ' + to), { code: failure })
+    return rename(from, to)
+  })
+  for (const code of ['EACCES', 'EIO', 'ENOENT', 'ENOSPC']) {
+    failure = code
+    if (code !== 'ENOSPC') {
+      const page = await get(`${ROUTE}?id=${id}`)
+      assert.equal(page.status, 500)
+      assert.doesNotMatch(page.body, /private-path|state\.json/)
+    }
+    for (const ops of [{ set: { item: '1' } }, { clear: true }]) {
+      const r = await update(2, ops)
+      assert.equal(r.status, 500)
+      assert.doesNotMatch(r.body, /private-path|state\.json/)
+      assert.deepEqual(fs.readFileSync(file), old)
+    }
+  }
+  failure = ''
+  assert.equal((await update(2, { set: { item: '1' } })).status, 200)
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { other: '保留', item: '1' })
+  assert.equal((await update(3, { clear: true })).status, 200)
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {})
+})
+
+test('关闭时合并包先到，晚到或重复的旧包不能回滚；序号按页和窗口隔离', async () => {
+  const { id } = await tool.execute({ title: '甲', html: '<p>A</p>' })
+  const other = await tool.execute({ title: '乙', html: '<p>B</p>' })
+  const writer = '0123456789abcdef'.repeat(2)
+  const read = (key) => JSON.parse(fs.readFileSync(path.join(dataDir(), key, 'state.json'), 'utf8'))
+  const send = (data) => post(API + 'state', { id, ops: {}, ...data })
+  for (const invalid of [{ writer }, { seq: 1 }, { writer: null, seq: null }, { writer: writer.toUpperCase(), seq: 1 },
+    { writer: writer.slice(1), seq: 1 }, { writer: [writer], seq: 1 }, ...[0, -1, 1.5, '1', Number.MAX_SAFE_INTEGER + 1].map(seq => ({ writer, seq }))]) {
+    assert.equal((await send(invalid)).status, 400)
+  }
+  assert.equal(fs.existsSync(path.join(dataDir(), id, 'state.json')), false)
+  assert.equal((await send({ ops: { set: { phone: 'unchanged', gone: 'y' } } })).status, 200)
+  assert.equal((await send({ writer, seq: 2, ops: { set: { first: 'kept', item: 'new' }, del: ['gone'] } })).status, 200)
+  for (const seq of [1, 2]) {
+    assert.equal((await send({ writer, seq, ops: { clear: true, set: { item: 'old' } } })).status, 200)
+  }
+  assert.deepEqual(read(id), { phone: 'unchanged', first: 'kept', item: 'new' })
+  assert.equal((await send({ writer: 'b'.repeat(32), seq: 1, ops: { set: { item: 'second' } } })).status, 200)
+  assert.equal((await send({ writer, seq: 2, ops: { set: { item: 'new' } } })).status, 200)
+  assert.deepEqual(read(id), { phone: 'unchanged', first: 'kept', item: 'second' })
+  assert.equal((await send({ id: other.id, writer, seq: 1, ops: { set: { separate: 'yes' } } })).status, 200)
+  assert.deepEqual(read(other.id), { separate: 'yes' })
+  assert.equal((await send({ writer, seq: 3, ops: { clear: true } })).status, 200)
+  assert.equal((await send({ writer, seq: 2, ops: { set: { rollback: 'no' } } })).status, 200)
+  assert.deepEqual(read(id), {})
+})
+
 test('导出的文件名：各国文字都留着，Windows 保留名改掉；同时导出两次不会写到同一个文件', async () => {
   assert.equal(safeName('三款手机 对比/v2'), '三款手机-对比-v2')
   assert.equal(safeName('हिन्दी पेज'), 'हिन्दी-पेज')
