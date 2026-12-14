@@ -17,7 +17,8 @@ import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import { spawn, spawnSync, execFile } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createRequire } from 'node:module'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const argv = process.argv.slice(2)
@@ -208,6 +209,19 @@ try {
   const cliDir = path.join(tmp, 'cli', 'node_modules', '@deepseek-ai', 'dsh')
   env.PATH = `${path.join(tmp, 'cli', 'node_modules', '.bin')}${path.delimiter}${env.PATH}`
   console.log(`  （DSH ${JSON.parse(fs.readFileSync(path.join(cliDir, 'package.json'), 'utf8')).version}）`)
+  // 用本次安装的 DSH 自己判断版本边界，不另写一套 semver，也不把声明放行当成功能实测。
+  const resolveHost = createRequire(path.join(cliDir, 'package.json')).resolve
+  const { evaluatePluginCompatibility } = await import(pathToFileURL(resolveHost('@deepseek-ai/dsh-app-boot')).href)
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
+  for (const [allowed, versions] of [
+    [true, ['0.1.0-rc.1', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0', '0.3.1', '0.3.42']],
+    [false, ['0.3.0-alpha.1', '0.4.0-alpha.1', '0.4.0']],
+  ]) {
+    for (const version of versions) {
+      const issue = evaluatePluginCompatibility(manifest, {}, version)
+      check(`DSH 版本声明：${allowed ? '接受' : '拒绝'} ${version}`, (issue === undefined) === allowed, JSON.stringify(issue))
+    }
+  }
   const add = run(process.execPath, [path.join(cliDir, 'lib', 'bin.js'), 'plugin', '--profile', 'web', 'add', path.join(tmp, tgz)], { cwd: tmp })
   if (!check('DSH 装上插件', add.code === 0, add.out.slice(-800))) throw new Error('插件没装上')
   console.log(`  （预览版说明：${seedWelcome(cliDir)}）`)
