@@ -2,6 +2,14 @@
 
 本文件汇总 `dsh-pages` 历次正式发布记录，完整安装包与附件见 [GitHub Releases](https://github.com/OrderG-X/dsh-pages/releases)。
 
+## [v0.4.4](https://github.com/OrderG-X/dsh-pages/releases/tag/v0.4.4) — 兼容 DSH 0.3.x（2026-12-14）
+
+- 保留 DSH 0.1 / 0.2 的兼容范围，从 0.3.0-rc.1 起接受 0.3.x，不自动放行 0.4。
+- macOS 与 Windows 已验证 0.3.0-rc.1 和 rc.2 安装启动；rc.2 还通过了网页生成、编辑、保存与重开测试。
+- 建议先更新 Pages，再升级 DSH。若已升级，可从插件管理器指定安装 `@orderg-x/dsh-pages@0.4.4`。
+
+Supports DSH 0.3.x starting with 0.3.0-rc.1. Install and startup tested on rc.1 and rc.2 for macOS and Windows, with browser regression tests on rc.2.
+
 ## [v0.4.3](https://github.com/OrderG-X/dsh-pages/releases/tag/v0.4.3) — 兼容 DSH 0.3.0-rc.1（2026-12-12）
 
 - 保留现有 DSH 0.1 / 0.2 兼容范围，只增加实测通过的 0.3.0-rc.1。
