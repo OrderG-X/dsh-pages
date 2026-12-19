@@ -2,6 +2,13 @@
 
 本文件汇总 `dsh-pages` 历次正式发布记录，完整安装包与附件见 [GitHub Releases](https://github.com/OrderG-X/dsh-pages/releases)。
 
+## [v0.4.5](https://github.com/OrderG-X/dsh-pages/releases/tag/v0.4.5) — 支持从子路径打开 DSH（2026-12-19）
+
+- DSH 放在带路径的反向代理后面时（比如 NAS 的 `/app/Harness/dsh/`），页面显示、列表、缩略图、导出和「用设计台精修」都能正常用。
+- 直接用本机地址打开的不受影响。
+
+When DSH sits behind a reverse proxy with a path prefix (for example `/app/Harness/dsh/` on a NAS), pages, the gallery, thumbnails, export and **Refine in Design Studio** now work. Opening DSH at the root is unchanged.
+
 ## [v0.4.4](https://github.com/OrderG-X/dsh-pages/releases/tag/v0.4.4) — 兼容 DSH 0.3.x（2026-12-14）
 
 - 保留 DSH 0.1 / 0.2 的兼容范围，从 0.3.0-rc.1 起接受 0.3.x，不自动放行 0.4。
