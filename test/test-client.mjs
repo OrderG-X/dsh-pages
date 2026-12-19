@@ -605,3 +605,247 @@ test('连续三次失败停止自动重试，显示提示并保留原增量供�
   assert.equal(retry(InlinePage), null)
   assert.equal(retry(Viewer), null)
 })
+
+/** 按指定 document.baseURI 重新加载一份 client.js；加载完立即还原全局 document / window */
+function loadClientWithBase(baseURI) {
+  const hasDoc = Object.prototype.hasOwnProperty.call(globalThis, 'document')
+  const prevDoc = globalThis.document
+  const prevWin = globalThis.window
+  let client = null
+  globalThis.window = {
+    __ModuleLoader__: { load: ({ factory }) => { client = factory((name) => (name === 'react' ? react : null)) } },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }
+  if (baseURI === undefined) delete globalThis.document
+  else globalThis.document = { baseURI }
+  try {
+    new Function(src)()
+  } finally {
+    if (hasDoc) globalThis.document = prevDoc
+    else delete globalThis.document
+    globalThis.window = prevWin
+  }
+  return client
+}
+
+test('子路径部署：iframe、下载、缩略图、列表、导出、删除、状态与设计台探测均带子路径前缀', async () => {
+  const PREFIX = '/app/Harness/dsh/'
+  const client = loadClientWithBase('http://nas.test:5666/app/Harness/dsh/')
+  const { Frame, ReadyCard, Gallery, Viewer, TurnTail, pagesTurnDefinition, pageRefOf, saveState, flushState, probeStudio, resetStudioProbe, makeT } = client._test
+  const t = makeT({})
+  const requests = []
+  const openedUrls = []
+  const cleanups = []
+  const hasFetch = Object.prototype.hasOwnProperty.call(globalThis, 'fetch')
+  const prevFetch = globalThis.fetch
+  const hasOpen = Object.prototype.hasOwnProperty.call(globalThis.window, 'open')
+  const prevOpen = globalThis.window.open
+  const hasAdd = Object.prototype.hasOwnProperty.call(globalThis.window, 'addEventListener')
+  const prevAdd = globalThis.window.addEventListener
+  const hasRem = Object.prototype.hasOwnProperty.call(globalThis.window, 'removeEventListener')
+  const prevRem = globalThis.window.removeEventListener
+  const prevWarn = console.warn
+  globalThis.window.open = (u) => openedUrls.push(u)
+  globalThis.window.addEventListener = () => {}
+  globalThis.window.removeEventListener = () => {}
+  console.warn = () => {}
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = String(url)
+    requests.push({ url: u, method: opts.method || 'GET' })
+    if (u.includes('download=1')) return { ok: true, status: 200, text: async () => '<!doctype html><p>hi</p>' }
+    if (u.endsWith('/list')) return { ok: true, status: 200, json: async () => ({ pages: [{ id: ID, v: 2, title: '示例页', updated: new Date().toISOString(), count: 2, thumb: true }] }) }
+    if (u.includes('/meta?')) return { ok: true, status: 200, json: async () => ({ id: ID, title: '示例页', versions: [{ v: 1, title: '示例页' }, { v: 2, title: '示例页' }] }) }
+    if (u.endsWith('/export')) return { ok: true, status: 200, json: async () => ({ path: '/tmp/demo.png', name: 'demo.png' }) }
+    if (u.endsWith('/importhtml')) return { ok: true, status: 200, json: async () => ({ target: 'screen-1' }) }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) }
+  }
+  try {
+    // 1. 不带前缀的工具结果仍能解析出 id、v、h，且 TurnTail 渲染的 iframe 带子路径前缀
+    assert.deepEqual(
+      pageRefOf({ content: [{ type: 'text', text: `已显示页面\npage_id: ${ID}\n/dsh-pages/page?id=${ID}&v=3&h=636` }] }),
+      { id: ID, v: 3, h: 636 },
+    )
+    assert.deepEqual(
+      pageRefOf({ content: [{ type: 'text', text: `x\n/dsh-artifacts/page?id=${ID}&v=2` }] }),
+      { id: ID, v: 2, h: 0 },
+    )
+    // 不误用带前缀的 ROUTE 去匹配工具结果
+    assert.equal(
+      pageRefOf({ content: [{ type: 'text', text: `${PREFIX}dsh-pages/page?id=${ID}&v=3&h=636` }] }),
+      null,
+    )
+    let st
+    for (const ev of [
+      { type: 'turn/start', seq: 1, data: { turn: 1 } },
+      call('sub1', 'show_page', { title: '子路径页', html: '<p>x</p>' }),
+      result('sub1', `已显示\n/dsh-pages/page?id=${ID}&v=3&h=636`),
+    ]) {
+      const m = pagesTurnDefinition.match(ev)
+      if (m) st = m.role === 'start' ? pagesTurnDefinition.start({}, { event: ev }) : pagesTurnDefinition.update({ state: st }, { event: ev })
+    }
+    const loc = pagesTurnDefinition.buildLocationData({ state: st }, 'turn', undefined)
+    assert.deepEqual(loc.value.pages.map((p) => [p.id, p.v, p.h]), [[ID, 3, 636]])
+    const tailTree = expand(TurnTail({ turn: { data: new Map([[loc.key, loc.value]]), end: { seq: 9 } }, seq: 9, t, open: () => {} }))
+    assert.equal(find(tailTree, (n) => n.type === 'iframe').props.src, `${PREFIX}dsh-pages/page?id=${ID}&v=3&theme=light`)
+
+    // 2. Frame 首次地址与擅自跳转拉回地址都带前缀；降级 window.open 也带前缀
+    const frameNode = Frame({ id: ID, v: 2, theme: 'light', title: '示例页' })
+    assert.equal(frameNode.props.src, `${PREFIX}dsh-pages/page?id=${ID}&v=2&theme=light`)
+    frameNode.props.ref.current = { contentWindow: { postMessage: () => {} }, src: 'https://evil.test/' }
+    frameNode.props.onLoad() // 预期载入
+    frameNode.props.onLoad() // 擅自跳转，拉回
+    assert.equal(frameNode.props.ref.current.src, `${PREFIX}dsh-pages/page?id=${ID}&v=2&theme=light`)
+
+    const subRegs = []
+    client.apply({
+      uiConversation: { events: { register: () => () => {} } },
+      slots: { inject: (_n, fn) => fn(), register: (opts, render) => { subRegs.push({ opts, render }); return () => {} } },
+      locale: { register: () => () => {}, t: (k) => k },
+      sidebarRight: { openTab: () => { throw new Error('no sidebar') } },
+      sidebarRightTabs: { register: () => () => {} },
+      effect: (fn) => fn(),
+    })
+    const toolRow = subRegs.find((r) => r.opts.name === 'tool.call.toolview')
+    const rowTree = expand(toolRow.render({
+      phase: 'result',
+      block: { kind: 'tool-result', call: { name: 'show_page', argsRaw: JSON.stringify({ title: '示例页' }) }, content: [{ type: 'text', text: `/dsh-pages/page?id=${ID}&v=2` }], isError: false },
+    }))
+    rowTree.props.onClick()
+    assert.equal(openedUrls.pop(), `${PREFIX}dsh-pages/page?id=${ID}&v=2&theme=light`)
+
+    // 3. 卡片缩略图地址
+    const cardTree = expand(ReadyCard({ id: ID, v: 2, title: '示例页', t, open: () => {} }))
+    assert.equal(find(cardTree, (n) => n.type === 'img').props.src, `${PREFIX}dsh-pages/api/thumb?id=${ID}&v=2&theme=light`)
+
+    // 4. 列表、画廊缩略图、删除请求
+    stateSlots = []
+    const gEffects = []
+    onEffect = (fn) => gEffects.push(fn)
+    const renderGallery = () => { stateIdx = 0; return expand(Gallery({ t, pick: () => {} })) }
+    renderGallery()
+    onEffect = () => {}
+    gEffects.forEach((fn) => { const c = fn(); if (typeof c === 'function') cleanups.push(c) })
+    await new Promise((r) => setTimeout(r, 0))
+    const gTree = renderGallery()
+    assert.equal(find(gTree, (n) => n.type === 'img').props.src, `${PREFIX}dsh-pages/api/thumb?id=${ID}&v=2&theme=light`)
+    const delBtn1 = find(gTree, (n) => n.type === 'button' && n.props.className && n.props.className.includes('dsp-gdel'))
+    delBtn1.props.onClick() // 第一次点击进入确认态
+    const gTree2 = renderGallery()
+    const delBtn2 = find(gTree2, (n) => n.type === 'button' && n.props.className && n.props.className.includes('dsp-gdel'))
+    delBtn2.props.onClick() // 第二次点击真正删除
+    await new Promise((r) => setTimeout(r, 0))
+
+    // 5. 探测设计台、Viewer 元数据 / 导出 / 打开所在位置 / 精修下载与导入、状态保存
+    resetStudioProbe()
+    assert.equal(await probeStudio(), true)
+    stateSlots = []
+    const vEffects = []
+    onEffect = (fn) => vEffects.push(fn)
+    const renderViewer = () => { stateIdx = 0; return expand(Viewer({ id: ID, v: 2, title: '示例页', revision: 1, t, sid: 'sess-1', openStudio: () => {}, back: () => {} })) }
+    const vTree0 = renderViewer()
+    assert.equal(find(vTree0, (n) => n.type === 'iframe').props.src, `${PREFIX}dsh-pages/page?id=${ID}&v=2&theme=light`)
+    onEffect = () => {}
+    vEffects.forEach((fn) => { const c = fn(); if (typeof c === 'function') cleanups.push(c) })
+    await new Promise((r) => setTimeout(r, 0))
+
+    // 打开导出菜单并点导出 PNG，随后点「打开所在位置」
+    const vTree1 = renderViewer()
+    find(vTree1, (n) => n.type === 'button' && texts(n).join('').includes(t('exportBtn'))).props.onClick()
+    const vTree2 = renderViewer()
+    find(vTree2, (n) => n.type === 'button' && texts(n).join('') === t('exportPng')).props.onClick()
+    await new Promise((r) => setTimeout(r, 0))
+    const vTree3 = renderViewer()
+    find(vTree3, (n) => n.type === 'button' && texts(n).join('') === t('reveal')).props.onClick()
+    await new Promise((r) => setTimeout(r, 0))
+
+    // 点「用设计台精修」：触发 download=1 下载与设计台 importhtml / open
+    find(vTree3, (n) => n.type === 'button' && texts(n).join('') === t('refine')).props.onClick()
+    await new Promise((r) => setTimeout(r, 10))
+
+    // 状态保存
+    saveState(ID, { set: { k: 'v' } })
+    assert.equal(await flushState(ID), true)
+
+    const urls = requests.map((r) => r.url)
+    assert.ok(urls.includes(`${PREFIX}dsh-pages/api/list`), `missing list: ${urls}`)
+    assert.ok(urls.includes(`${PREFIX}dsh-pages/api/delete`), `missing delete: ${urls}`)
+    assert.ok(urls.includes(`${PREFIX}dsh-pages/api/meta?id=${ID}`), `missing meta: ${urls}`)
+    assert.ok(urls.includes(`${PREFIX}dsh-pages/api/export`), `missing export: ${urls}`)
+    assert.ok(urls.includes(`${PREFIX}dsh-pages/api/reveal`), `missing reveal: ${urls}`)
+    assert.ok(urls.includes(`${PREFIX}dsh-pages/api/state`), `missing state: ${urls}`)
+    assert.ok(urls.includes(`${PREFIX}dsh-pages/page?id=${ID}&v=2&download=1`), `missing download: ${urls}`)
+    assert.ok(urls.includes(`${PREFIX}dsh-design-studio/api/state?session=`), `missing studio probe: ${urls}`)
+    assert.ok(urls.includes(`${PREFIX}dsh-design-studio/api/importhtml`), `missing studio importhtml: ${urls}`)
+    assert.ok(urls.includes(`${PREFIX}dsh-design-studio/api/open`), `missing studio open: ${urls}`)
+    for (const u of urls) {
+      assert.ok(
+        u.startsWith(`${PREFIX}dsh-pages/`) || u.startsWith(`${PREFIX}dsh-design-studio/api/`),
+        `unexpected request url: ${u}`,
+      )
+    }
+  } finally {
+    onEffect = () => {}
+    stateSlots = null
+    cleanups.forEach((c) => c())
+    resetStudioProbe()
+    if (hasFetch) globalThis.fetch = prevFetch
+    else delete globalThis.fetch
+    if (hasOpen) globalThis.window.open = prevOpen
+    else delete globalThis.window.open
+    if (hasAdd) globalThis.window.addEventListener = prevAdd
+    else delete globalThis.window.addEventListener
+    if (hasRem) globalThis.window.removeEventListener = prevRem
+    else delete globalThis.window.removeEventListener
+    console.warn = prevWarn
+  }
+})
+
+test('BASE 推导边界：根路径、index.html、双斜杠、无 document、about:blank、桌面版 dsh-app://app/', async () => {
+  const cases = [
+    ['根路径', 'http://127.0.0.1:13080/', '/'],
+    ['根路径 index.html', 'http://127.0.0.1:13080/index.html', '/'],
+    ['子路径 index.html', 'http://nas.test:5666/app/Harness/dsh/index.html', '/app/Harness/dsh/'],
+    ['双斜杠开头路径', 'http://nas.test:5666//evil.com/dsh/', '/evil.com/dsh/'],
+    ['纯双斜杠', 'http://nas.test:5666//', '/'],
+    ['没有 document', undefined, '/'],
+    ['about:blank', 'about:blank', '/'],
+    ['桌面版 dsh-app://app/', 'dsh-app://app/', '/'],
+  ]
+  const hasFetch = Object.prototype.hasOwnProperty.call(globalThis, 'fetch')
+  const prevFetch = globalThis.fetch
+  const seen = []
+  globalThis.fetch = async (url) => {
+    seen.push(String(url))
+    return { ok: true, status: 200, json: async () => ({ ok: true }) }
+  }
+  try {
+    for (const [label, baseURI, expected] of cases) {
+      seen.length = 0
+      const client = loadClientWithBase(baseURI)
+      const { Frame, ReadyCard, saveState, flushState, probeStudio, resetStudioProbe, makeT } = client._test
+      const t = makeT({})
+      const frameSrc = Frame({ id: ID, v: 1, theme: 'light', title: '测' }).props.src
+      const thumbSrc = find(expand(ReadyCard({ id: ID, v: 1, title: '测', t, open: () => {} })), (n) => n.type === 'img').props.src
+      saveState(ID, { set: { a: '1' } })
+      await flushState(ID)
+      resetStudioProbe()
+      await probeStudio()
+
+      assert.equal(frameSrc, `${expected}dsh-pages/page?id=${ID}&v=1&theme=light`, `${label} iframe src`)
+      assert.equal(thumbSrc, `${expected}dsh-pages/api/thumb?id=${ID}&v=1&theme=light`, `${label} thumb src`)
+      assert.equal(seen[0], `${expected}dsh-pages/api/state`, `${label} state api`)
+      assert.equal(seen[1], `${expected}dsh-design-studio/api/state?session=`, `${label} studio api`)
+      // 结果必须以单个 / 开头，不是完整 URL，也不是 // 协议相对地址
+      for (const u of [frameSrc, thumbSrc, seen[0], seen[1]]) {
+        assert.ok(u.startsWith('/') && !u.startsWith('//'), `${label} bad prefix: ${u}`)
+      }
+    }
+    // 根路径下与改前完全一致（逐字比对）
+    const rootClient = loadClientWithBase('http://127.0.0.1:13080/')
+    assert.equal(rootClient._test.Frame({ id: ID, v: 1, theme: 'light', title: '测' }).props.src, `/dsh-pages/page?id=${ID}&v=1&theme=light`)
+  } finally {
+    if (hasFetch) globalThis.fetch = prevFetch
+    else delete globalThis.fetch
+  }
+})
