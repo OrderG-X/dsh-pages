@@ -2,7 +2,7 @@
 
 本文件汇总 `dsh-pages` 历次正式发布记录，完整安装包与附件见 [GitHub Releases](https://github.com/OrderG-X/dsh-pages/releases)。
 
-## [Unreleased] — DSH 0.4.x 兼容范围
+## [v0.4.6](https://github.com/OrderG-X/dsh-pages/releases/tag/v0.4.6) — DSH 0.4.x 兼容范围（2026-12-24）
 
 - 保留原有 DSH 0.1、0.2、0.3 版本范围；允许 DSH `>=0.4.0-0 <0.5.0-0`。DSH 自身使用包含预发布版的版本匹配规则，因此 0.4.x 的预发布版和正式版均可通过其版本检查，0.5（含预发布版）不放行。普通 npm peer 解析不一定接受后续补丁的预发布版。
 - macOS、Windows 和 Linux 已实测官方 DSH `0.3.0-rc.4`、`0.3.0-rc.5`、`0.4.0-alpha.1` 网页版页面生成、右侧栏、版本切换、双窗同步及 HTML / PNG 导出。其他尚未发布的 0.4.x 版本允许安装不等于已经实测。
