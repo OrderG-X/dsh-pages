@@ -1,0 +1,38 @@
+name: Pages isolated DSH 0.4.x range canary
+on:
+  push:
+    branches: [compat/pages-dsh-04x-canary]
+permissions:
+  contents: read
+concurrency:
+  group: pages-alpha04-canary-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  host:
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos-latest, windows-latest]
+        host: ['0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1']
+    name: Pages · ${{ matrix.platform }} · ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Real DSH Web and system Chrome with synthetic data
+        shell: bash
+        run: node e2e/e2e-pages.mjs --dsh "${{ matrix.host }}" --out pages-qa-screenshots
+        env:
+          DSH_PRODUCT_ANALYTICS_OTLP_URL: http://127.0.0.1:1/telemetry
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pages-${{ matrix.platform }}-${{ matrix.host }}
+          path: pages-qa-screenshots/*.png
+          if-no-files-found: ignore
+          retention-days: 7
