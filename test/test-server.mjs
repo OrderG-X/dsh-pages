@@ -58,11 +58,11 @@ const post = (p, data, headers = { 'content-type': 'application/json' }) => get(
 
 const tool = tools.get(TOOL)
 
-test('DSH 0.3 兼容范围从 rc.1 起，不跨入 0.4，旧范围不变', () => {
+test('DSH 保留原 0.1–0.3 范围，仅试配已测的 0.4.0-alpha.1', () => {
   const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const peer = '@deepseek-ai/dsh-tools'
   assert.deepEqual(manifest.peerDependencies[peer].split(' || '), [
-    '>=0.1.0-rc.1 <0.2.0-0', '>=0.2.0-rc.1 <0.3.0-0', '>=0.3.0-rc.1 <0.4.0-0',
+    '>=0.1.0-rc.1 <0.2.0-0', '>=0.2.0-rc.1 <0.3.0-0', '>=0.3.0-rc.1 <0.4.0-0', '0.4.0-alpha.1',
   ])
   assert.equal(manifest.peerDependenciesMeta[peer].optional, true)
 })

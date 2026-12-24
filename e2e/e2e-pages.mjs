@@ -8,7 +8,7 @@
  *   ⑤ 再让模型带 page_id 改一次 → 对话里出 v2；右侧栏能翻回 v1
  *   ⑥ 导出 HTML / PNG；「全部页面」里有这一页和缩略图
  *
- *   node e2e/e2e-pages.mjs [--dsh <版本>] [--html <页面文件>] [--out <截图目录>] [--light] [--keep]
+ *   node e2e/e2e-pages.mjs [--dsh <版本>] [--cli-dir <已安装精确版本目录>] [--html <页面文件>] [--out <截图目录>] [--light] [--keep]
  * 要本机装着 Chrome（CHROME_BIN 可指定）。
  */
 
@@ -24,6 +24,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const argv = process.argv.slice(2)
 const arg = (k, d) => (argv.includes(k) ? argv[argv.indexOf(k) + 1] : d)
 const DSH_SPEC = arg('--dsh', 'latest')
+// A shared, read-only CLI can back several independent profiles. Never install or mutate in this directory.
+const preinstalled = arg('--cli-dir', '')
 const KEEP = argv.includes('--keep')
 const DARK = !argv.includes('--light')
 const REGISTRY = 'https://registry.npmjs.org/'
@@ -71,11 +73,18 @@ const PAGE = { title: '三款旗舰手机对比', html: OWN_HTML ? fs.readFileSy
 
 // 第一次打开有「预览版说明」挡着输入框：起 DSH 前在 web profile 的补丁层里记上已读（同设计台的 e2e）
 function seedWelcome(cliDir) {
-  const rel = path.join('@deepseek-ai', 'dsh-client-ui-settings-models', 'lib', 'client.js')
-  const src = [path.join(tmp, 'cli', 'node_modules', rel), path.join(cliDir, 'node_modules', rel)].find((f) => fs.existsSync(f))
-  const m = src && /WELCOME_NOTICE_SETTINGS_NAMESPACE = "([\w-]+)"[\s\S]{0,600}?WELCOME_NOTICE_VERSION = "([^"]+)"/.exec(fs.readFileSync(src, 'utf8'))
-  if (!m) return '没找到版本号，照旧点「继续」'
-  const [, id, version] = m
+  // npm release bundles may be minified. Prefer the matching shipped source file.
+  const pieces = []
+  for (const base of [path.dirname(path.dirname(cliDir)), path.join(cliDir, 'node_modules')]) {
+    const pkg = path.join(base, '@deepseek-ai', 'dsh-client-ui-settings-models')
+    for (const rel of ['src/onboarding-copy.ts', 'lib/client.js']) {
+      try { pieces.push(fs.readFileSync(path.join(pkg, rel), 'utf8')) } catch { /* optional source */ }
+    }
+  }
+  const defs = pieces.find((src) => /WELCOME_NOTICE_SETTINGS_NAMESPACE\s*=\s*['"`]/.test(src) && /WELCOME_NOTICE_VERSION\s*=\s*['"`]/.test(src)) || ''
+  const id = /WELCOME_NOTICE_SETTINGS_NAMESPACE\s*=\s*['"`]([\w-]+)['"`]/.exec(defs)?.[1]
+  const version = /WELCOME_NOTICE_VERSION\s*=\s*['"`]([^'"`]+)['"`]/.exec(defs)?.[1]
+  if (!id || !version) return '没找到版本号，照旧点「继续」'
   const file = path.join(env.DSH_HOME, 'profiles', 'web', 'cordis.patch.yml')
   const old = (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '').replace(/^\[\]\s*$/m, '')
   if (new RegExp(`^- id: ${id}$`, 'm').test(old)) return `补丁层里已有 ${id}，没动`
@@ -159,7 +168,7 @@ function chromeBin() {
 function launchChrome(bin) {
   const udd = path.join(tmp, 'chrome')
   const proc = spawn(bin, ['--remote-debugging-pipe', `--user-data-dir=${udd}`, '--headless=new', '--no-first-run', '--no-default-browser-check',
-    '--window-size=1440,900', '--force-device-scale-factor=2', '--lang=zh-CN', '--no-proxy-server', ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []), ...(process.platform === 'linux' ? ['--no-sandbox'] : []), 'about:blank'],
+    '--window-size=1440,900', '--force-device-scale-factor=2', '--lang=zh-CN', '--no-proxy-server', ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []), ...(process.platform === 'linux' && process.getuid?.() === 0 ? ['--no-sandbox'] : []), 'about:blank'],
   { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: true })
   const pending = new Map()
   let seq = 0
@@ -199,23 +208,28 @@ try {
   env.DEEPSEEK_BASE_URL = `http://127.0.0.1:${llm.address().port}`
 
   // ① 打包、装进全新的 DSH
-  fs.mkdirSync(path.join(tmp, 'cli'), { recursive: true })
+  const cliRoot = preinstalled ? path.resolve(preinstalled) : path.join(tmp, 'cli')
+  if (!preinstalled) fs.mkdirSync(cliRoot, { recursive: true })
   const pack = run('npm', ['pack', '--pack-destination', tmp], { cwd: ROOT })
   const tgz = fs.readdirSync(tmp).find((f) => f.endsWith('.tgz'))
   if (!check('打包', pack.code === 0 && tgz, pack.out.slice(-800))) throw new Error('打包失败')
-  fs.writeFileSync(path.join(tmp, 'cli', 'package.json'), '{"private":true}')
-  const inst = run('npm', ['i', `@deepseek-ai/dsh@${DSH_SPEC}`, 'pnpm@11', `--registry=${REGISTRY}`, '--no-audit', '--no-fund', '--loglevel=error'], { cwd: path.join(tmp, 'cli') })
-  if (!check(`装 DSH ${DSH_SPEC}`, inst.code === 0, inst.out.slice(-800))) throw new Error('DSH 没装上')
-  const cliDir = path.join(tmp, 'cli', 'node_modules', '@deepseek-ai', 'dsh')
-  env.PATH = `${path.join(tmp, 'cli', 'node_modules', '.bin')}${path.delimiter}${env.PATH}`
-  console.log(`  （DSH ${JSON.parse(fs.readFileSync(path.join(cliDir, 'package.json'), 'utf8')).version}）`)
+  if (!preinstalled) {
+    fs.writeFileSync(path.join(cliRoot, 'package.json'), '{"private":true}')
+    const inst = run('npm', ['i', `@deepseek-ai/dsh@${DSH_SPEC}`, 'pnpm@11', `--registry=${REGISTRY}`, '--no-audit', '--no-fund', '--loglevel=error'], { cwd: cliRoot })
+    if (!check(`装 DSH ${DSH_SPEC}`, inst.code === 0, inst.out.slice(-800))) throw new Error('DSH 没装上')
+  }
+  const cliDir = path.join(cliRoot, 'node_modules', '@deepseek-ai', 'dsh')
+  const actual = JSON.parse(fs.readFileSync(path.join(cliDir, 'package.json'), 'utf8')).version
+  if (preinstalled && actual !== DSH_SPEC) throw new Error(`只读宿主版本不符：期待 ${DSH_SPEC}，实为 ${actual}`)
+  env.PATH = `${path.join(cliRoot, 'node_modules', '.bin')}${path.delimiter}${env.PATH}`
+  console.log(`  （DSH ${actual}）`)
   // 用本次安装的 DSH 自己判断版本边界，不另写一套 semver，也不把声明放行当成功能实测。
   const resolveHost = createRequire(path.join(cliDir, 'package.json')).resolve
   const { evaluatePluginCompatibility } = await import(pathToFileURL(resolveHost('@deepseek-ai/dsh-app-boot')).href)
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
   for (const [allowed, versions] of [
-    [true, ['0.1.0-rc.1', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0', '0.3.1', '0.3.42']],
-    [false, ['0.3.0-alpha.1', '0.4.0-alpha.1', '0.4.0']],
+    [true, ['0.1.0-rc.1', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1', '0.3.0', '0.3.1', '0.3.42']],
+    [false, ['0.3.0-alpha.1', '0.4.0-alpha.0', '0.4.0-alpha.2', '0.4.0-rc.1', '0.4.0', '0.4.1']],
   ]) {
     for (const version of versions) {
       const issue = evaluatePluginCompatibility(manifest, {}, version)
@@ -227,8 +241,14 @@ try {
   console.log(`  （预览版说明：${seedWelcome(cliDir)}）`)
   const work = path.join(tmp, 'work')
   fs.mkdirSync(work, { recursive: true })
+  // A fresh profile can have no default workspace. Register only this disposable fixture
+  // using the public host registry, then pick it through the same UI as the user.
+  const workspaceFixture = path.join(tmp, 'pages-qa-workspace.cjs')
+  fs.writeFileSync(workspaceFixture, `exports.name='pages-qa-workspace';exports.inject=['workspaceRegistry'];exports.apply=async(ctx)=>{await ctx.workspaceRegistry.create(${JSON.stringify(work)},'Pages QA Workspace')};`)
+  const workspacePatch = path.join(tmp, 'pages-qa-workspace.yml')
+  fs.writeFileSync(workspacePatch, `- insert:\n    - id: pages-qa-workspace\n      name: ${JSON.stringify(workspaceFixture)}\n`)
   const url = await new Promise((resolve) => {
-    web = spawn(process.execPath, [path.join(cliDir, 'lib', 'bin.js'), 'web', '--no-open', '--port', '0', '--host', '127.0.0.1'], { env, cwd: work, stdio: ['ignore', 'pipe', 'pipe'] })
+    web = spawn(process.execPath, [path.join(cliDir, 'lib', 'bin.js'), 'web', '--patch', workspacePatch, '--no-open', '--port', '0', '--host', '127.0.0.1'], { env, cwd: work, stdio: ['ignore', 'pipe', 'pipe'] })
     const on = (d) => { webLog = (webLog + d).slice(-50000); const m = /dsh web: (http:\/\/\S+)/.exec(webLog); if (m) resolve(m[1]) }
     web.stdout.on('data', on)
     web.stderr.on('data', on)
@@ -263,7 +283,18 @@ try {
     fs.writeFileSync(path.join(SHOTS, `${name}.png`), Buffer.from(data, 'base64'))
   }
   const composer = '[contenteditable="true"], textarea'
-  if (!check('界面加载出输入框', await until(`!!document.querySelector('${composer}')`, 120000))) throw new Error('没有输入框')
+  const pick = `[...document.querySelectorAll('button,[role="button"]')].find(b => /^(Choose workspace|选择工作区)$/.test(b.textContent.trim()))`
+  // The picker chip may render before the workspace snapshot; allow normal autoselection first.
+  const first = await until(`!!document.querySelector('${composer}')`, 10000) ? 'input' : await until(`document.querySelector('${composer}') ? 'input' : (${pick}) ? 'picker' : ''`, 110000)
+  if (first === 'picker') {
+    await page(`(${pick}).click()`)
+    const row = `[...document.querySelectorAll('[role="menuitem"], [role="option"], [role="menu"] button')].find(b => b.textContent.trim().includes('Pages QA Workspace'))`
+    if (await until(`!!(${row})`, 15000)) await page(`(${row}).click()`)
+  }
+  if (!check('界面加载出输入框', await until(`!!document.querySelector('${composer}')`, 120000))) {
+    await shot('0-entry-failed')
+    throw new Error('没有输入框：' + await page('document.body.innerText.slice(0, 500)'))
+  }
   const CONTINUE = `[...document.querySelectorAll('button, [role="button"]')].find((x) => /^\\s*(继续|continue)\\s*$/i.test(x.textContent || ''))`
   const dismiss = async (ms) => {
     if (!(await until(`!!${CONTINUE}`, ms))) return
@@ -360,6 +391,13 @@ try {
     const saved = await until(`(() => { const n = document.querySelector('.dsp-note'); return n && !/正在导出|Exporting/.test(n.textContent) && n.textContent })()`, 30000)
     const files = fs.existsSync(path.join(HOME, 'Downloads')) ? fs.readdirSync(path.join(HOME, 'Downloads')) : []
     check(`导出 ${label} → 存进「下载」`, saved && /已存到|Saved/.test(saved) && files.some((f) => f.toLowerCase().endsWith('.' + label.toLowerCase())), `${saved} / ${files.join(',')}`)
+    const file = files.find((f) => f.toLowerCase().endsWith('.' + label.toLowerCase()))
+    const content = file && fs.readFileSync(path.join(HOME, 'Downloads', file))
+    if (label === 'PNG') {
+      check('PNG 有真实图像头和非零宽高', content?.length > 33 && content.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' && content.toString('ascii', 12, 16) === 'IHDR' && content.readUInt32BE(16) > 0 && content.readUInt32BE(20) > 0)
+    } else if (!OWN_HTML) {
+      check('HTML 包含所选 v1 的内容（不是空页或 v2）', content?.toString('utf8').includes('三台旗舰，各让一步') && !content.toString('utf8').includes('按价格从低到高'))
+    }
   }
   await shot('5-export')
 
@@ -470,6 +508,11 @@ try {
 
   // ⑦b 只在右侧框里取消勾选，再核对对话框及磁盘。不要为选框而在每个候选框执行点击。
   const evalFrame = async (id, expression) => {
+    if (id.startsWith('frame:')) {
+      const { executionContextId } = await chrome.cdp('Page.createIsolatedWorld', { frameId: id.slice(6), worldName: 'pages-qa' }, sessionId)
+      const r = await chrome.cdp('Runtime.evaluate', { expression, contextId: executionContextId, returnByValue: true }, sessionId)
+      return r.exceptionDetails ? undefined : r.result?.value
+    }
     const { sessionId: s2 } = await chrome.cdp('Target.attachToTarget', { targetId: id, flatten: true })
     try {
       const r = await chrome.cdp('Runtime.evaluate', { expression, returnByValue: true }, s2)
@@ -492,8 +535,24 @@ try {
       const info = await evalFrame(t.targetId, "[innerWidth, document.querySelector('#cheap')?.checked]").catch(() => null)
       if (info && typeof info[1] === 'boolean') out.push({ id: t.targetId, width: info[0], checked: info[1] })
     }
-    const hits = want.map(w => out.filter(x => Math.abs(x.width - w) <= 2))
-    return hits.every(a => a.length === 1) ? hits.map(([x]) => x) : null
+    const uniquePair = rows => {
+      const hits = want.map(w => rows.filter(x => Math.abs(x.width - w) <= 2))
+      return hits.every(a => a.length === 1) ? hits.map(([x]) => x) : null
+    }
+    const oopif = uniquePair(out)
+    if (oopif) return oopif
+    // Chrome may keep both sandboxed iframes inside the tab rather than expose
+    // two iframe targets. Identify both by URL and viewport before clicking either.
+    const { frameTree } = await chrome.cdp('Page.getFrameTree', {}, sessionId)
+    const frames = []
+    ;(function walk(node) { if (node.frame.url.includes(V2)) frames.push(node.frame); (node.childFrames || []).forEach(walk) })(frameTree)
+    const local = []
+    for (const f of frames) {
+      const id = `frame:${f.id}`
+      const info = await evalFrame(id, "[innerWidth, document.querySelector('#cheap')?.checked]").catch(() => null)
+      if (info && typeof info[1] === 'boolean') local.push({ id, width: info[0], checked: info[1] })
+    }
+    return uniquePair(local)
   }
   const readCheap = () => { try { return JSON.parse(fs.readFileSync(stateFile, 'utf8')).cheap } catch { return undefined } }
   await page(`${OPEN_RIGHT}.click()`)
@@ -580,7 +639,7 @@ try {
 } catch (e) {
   check('没有异常', false, (e && e.stack) || e)
 } finally {
-  if (failed().length) console.log(`\n—— DSH 日志（最后 3000 字）——\n${webLog.slice(-3000)}`)
+  if (failed().length) console.log(`\n—— DSH 日志（最后 3000 字）——\n${webLog.slice(-3000).replace(/([?&]token=)[^\s&]+/g, '$1[redacted]')}`)
   if (chrome) await chrome.close()
   if (web) {
     if (WIN) execFile('taskkill', ['/pid', String(web.pid), '/T', '/F'], () => {})
