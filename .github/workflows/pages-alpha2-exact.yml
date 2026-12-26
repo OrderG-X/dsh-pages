@@ -1,0 +1,45 @@
+name: Pages exact-host alpha.2 acceptance
+on:
+  push:
+    branches: [compat/pages-alpha2-dec26]
+permissions:
+  contents: read
+concurrency:
+  group: pages-alpha2-dec26
+  cancel-in-progress: true
+jobs:
+  host:
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 48
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos-latest, windows-latest]
+        host: ['0.3.0-rc.5', '0.4.0-alpha.2']
+    name: Pages · ${{ matrix.platform }} · DSH ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check registry package matches our built plugin
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/pages-packed" "$RUNNER_TEMP/pages-published"
+          npm pack --pack-destination "$RUNNER_TEMP/pages-packed" --silent
+          npm pack @orderg-x/dsh-pages@0.4.6 --pack-destination "$RUNNER_TEMP/pages-published" --registry=https://registry.npmjs.org --silent
+          node -e 'const fs=require("node:fs"), p=require("node:path"),crypto=require("node:crypto");const h=k=>{const dir=p.join(process.env.RUNNER_TEMP,k);return crypto.createHash("sha256").update(fs.readFileSync(p.join(dir,fs.readdirSync(dir)[0]))).digest("hex")};const a=h("pages-packed"),b=h("pages-published");console.log(a,b); if(a!==b)process.exit(1)'
+      - name: Real DSH Web and system Chrome with synthetic data
+        shell: bash
+        run: node e2e/e2e-pages.mjs --dsh "${{ matrix.host }}" --out pages-qa-screenshots
+        env:
+          DSH_PRODUCT_ANALYTICS_OTLP_URL: http://127.0.0.1:1/telemetry
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pages-${{ matrix.platform }}-${{ matrix.host }}
+          path: pages-qa-screenshots/*.png
+          if-no-files-found: ignore
+          retention-days: 7
