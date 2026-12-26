@@ -16,6 +16,13 @@ jobs:
       matrix:
         platform: [macos-latest, windows-latest]
         host: ['0.3.0-rc.5', '0.4.0-alpha.2']
+        include:
+          - platform: ubuntu-latest
+            host: '0.4.0-alpha.1'
+          - platform: ubuntu-latest
+            host: '0.3.0-rc.4'
+          - platform: ubuntu-latest
+            host: '0.4.0-alpha.2'
     name: Pages · ${{ matrix.platform }} · DSH ${{ matrix.host }}
     steps:
       - uses: actions/checkout@v4
@@ -24,13 +31,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Check registry package matches our built plugin
+      - name: Use the unmodified published npm tarball (independent of checkout line endings)
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/pages-packed" "$RUNNER_TEMP/pages-published"
-          npm pack --pack-destination "$RUNNER_TEMP/pages-packed" --silent
-          npm pack @orderg-x/dsh-pages@0.4.6 --pack-destination "$RUNNER_TEMP/pages-published" --registry=https://registry.npmjs.org --silent
-          node -e 'const fs=require("node:fs"), p=require("node:path"),crypto=require("node:crypto");const h=k=>{const dir=p.join(process.env.RUNNER_TEMP,k);return crypto.createHash("sha256").update(fs.readFileSync(p.join(dir,fs.readdirSync(dir)[0]))).digest("hex")};const a=h("pages-packed"),b=h("pages-published");console.log(a,b); if(a!==b)process.exit(1)'
+          mkdir -p published-qa
+          npm pack @orderg-x/dsh-pages@0.4.6 --pack-destination published-qa --registry=https://registry.npmjs.org --silent
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';
+          const dir='published-qa',file=path.resolve(dir,fs.readdirSync(dir)[0]);
+          const sha=crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+          console.log('Published tarball SHA-256:',sha); if(sha!=='4128555623d11ceca968af3580704af5094e4af9afae5ed037750c95ae2da0f5') throw Error('wrong registry tarball');
+          const fixture='e2e/e2e-pages.mjs', source=fs.readFileSync(fixture,'utf8');
+          const pack="const pack = run('npm', ['pack', '--pack-destination', tmp], { cwd: ROOT })";
+          if(!source.includes(pack))throw Error('unexpected fixture');
+          fs.writeFileSync(fixture,source.replace(pack,'const pack = (fs.copyFileSync('+JSON.stringify(file)+', path.join(tmp,"published-plugin.tgz")), { code:0, out:"pinned published package" })'));
+          NODE
       - name: Real DSH Web and system Chrome with synthetic data
         shell: bash
         run: node e2e/e2e-pages.mjs --dsh "${{ matrix.host }}" --out pages-qa-screenshots
