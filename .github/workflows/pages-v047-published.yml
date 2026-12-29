@@ -1,0 +1,65 @@
+name: Pages 0.4.7 published tarball acceptance
+on:
+  push:
+    branches: [qa/pages-v047-published-dec29]
+permissions:
+  contents: read
+concurrency:
+  group: pages-v047-published-dec29
+  cancel-in-progress: true
+jobs:
+  host:
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 48
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos-latest, windows-latest]
+        host: ['0.4.0-rc.2', '0.4.1-alpha.1']
+    name: Pages · ${{ matrix.platform }} · DSH ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Put disposable Windows test data on the runner temp drive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+      - name: Use the unmodified published npm tarball (independent of checkout line endings)
+        shell: bash
+        run: |
+          mkdir -p published-qa
+          found=false
+          for attempt in $(seq 1 15); do
+            if npm pack @orderg-x/dsh-pages@0.4.7 --pack-destination published-qa --registry=https://registry.npmjs.org --prefer-online --silent; then found=true; break; fi
+            echo "Registry processing; retry $attempt/15"
+            sleep 20
+          done
+          test "$found" = true
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';
+          const dir='published-qa',file=path.resolve(dir,fs.readdirSync(dir)[0]);
+          const sha=crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+          console.log('Published tarball SHA-256:',sha); if(sha!=='faae88ef5b8409f00a38b8804381322687ca2066c4c999448e3436c560c2e625') throw Error('wrong registry tarball');
+          const fixture='e2e/e2e-pages.mjs', source=fs.readFileSync(fixture,'utf8');
+          const pack="const pack = run('npm', ['pack', '--pack-destination', tmp], { cwd: ROOT })";
+          if(!source.includes(pack))throw Error('unexpected fixture');
+          fs.writeFileSync(fixture,source.replace(pack,'const pack = (fs.copyFileSync('+JSON.stringify(file)+', path.join(tmp,"published-plugin.tgz")), { code:0, out:"pinned published package" })'));
+          NODE
+      - name: Real DSH Web and system Chrome with synthetic data
+        shell: bash
+        run: node e2e/e2e-pages.mjs --dsh "${{ matrix.host }}" --out pages-qa-screenshots
+        env:
+          DSH_PRODUCT_ANALYTICS_OTLP_URL: http://127.0.0.1:1/telemetry
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pages-${{ matrix.platform }}-${{ matrix.host }}
+          path: pages-qa-screenshots/*.png
+          if-no-files-found: ignore
+          retention-days: 7
