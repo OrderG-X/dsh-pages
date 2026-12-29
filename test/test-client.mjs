@@ -75,7 +75,7 @@ const ID = 'mh8x2k1a-0a1b2c3d'
 
 test('四处都注册上', () => {
   assert.ok(tail)
-  assert.equal(turnDefs.length, 1)
+  assert.equal(turnDefs.length, 2)
   assert.equal(card.opts.key, 'show_page')
   assert.equal(tab.opts.key, '@orderg-x/dsh-pages')
   assert.equal(tabTypes[0].kind, 'dsh-pages-view')
@@ -848,4 +848,38 @@ test('BASE 推导边界：根路径、index.html、双斜杠、无 document、ab
     if (hasFetch) globalThis.fetch = prevFetch
     else delete globalThis.fetch
   }
+})
+
+test('PTC: correlate nested page results with the exact root call and turn on replay', () => {
+  const def = turnDefs[1]
+  const start = call('r1', 'run_code', {})
+  const other = call('r2', 'run_code', {})
+  const native = result('r1', '/dsh-pages/page?id=' + ID + '&v=8')
+  const end = (root, v, extra = {}) => ({ type: 'tool/ptc-dispatch', seq: v + 3, data: {
+    rootCallId: root, parentCallId: root, subCallId: root + ':ptc:' + v, name: 'show_page', arguments: { title: 'PTC page' }, isError: false,
+    content: [{ type: 'text', text: '/dsh-pages/page?id=' + ID + '&v=' + v }], ...extra,
+  } })
+  assert.equal(def.match(native), null)
+  assert.equal(def.match(end('r1', 1, { name: 'other' })), null)
+  assert.equal(def.match(end('r1', 1, { isError: true })), null)
+  assert.equal(def.match(end('r2', 1)).id, 'r2')
+  const rootLoc = runTurn([{ type: 'turn/start', seq: 1, data: { turn: 1 } }, start, other, native])
+  assert.equal(rootLoc.value.pages.length, 0)
+  const map = new Map([[rootLoc.key, rootLoc.value]])
+  for (const [callEvent, version] of [[other, 2], [start, 1]]) {
+    let state = def.start({}, { event: callEvent })
+    assert.equal(def.buildLocationData({ state }, 'turn'), null)
+    assert.equal(def.update({ state }, { event: end('different-root', 9) }), state)
+    const event = end(callEvent.data.callId, version)
+    state = def.update({ state }, { event })
+    assert.equal(def.update({ state }, { event }), state)
+    const loc = def.buildLocationData({ state }, 'turn')
+    assert.equal(loc.turn, 1)
+    map.set(loc.key, loc.value)
+  }
+  const tree = expand(tail.render({ turn: { data: map, end: { seq: 10 } }, t: k => k, open: () => {} }))
+  const frame = find(tree, n => n.type === 'iframe')
+  assert.match(frame.props.src, /&v=2&theme=light$/)
+  assert.match(frame.props.sandbox, /allow-scripts/)
+  assert.doesNotMatch(frame.props.sandbox, /allow-same-origin/)
 })
