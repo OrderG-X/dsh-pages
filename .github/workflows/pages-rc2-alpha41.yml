@@ -1,11 +1,11 @@
-name: Pages released tarball on RC2 and 0.4.1 alpha
+name: Pages alpha PTC released-package control
 on:
   push:
-    branches: [compat/pages-rc2-alpha41-dec29]
+    branches: [qa/pages-ptc-baseline-dec29]
 permissions:
   contents: read
 concurrency:
-  group: pages-rc2-alpha41-dec29
+  group: pages-ptc-baseline-dec29
   cancel-in-progress: true
 jobs:
   host:
@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: [macos-latest, windows-latest]
-        host: ['0.4.0-rc.2', '0.4.1-alpha.1']
+        host: ['0.4.1-alpha.1']
     name: Pages · ${{ matrix.platform }} · DSH ${{ matrix.host }}
     steps:
       - uses: actions/checkout@v4
