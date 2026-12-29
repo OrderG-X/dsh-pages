@@ -98,6 +98,7 @@ function seedWelcome(cliDir) {
 // 套模板：模型只给内容
 const TPL = { title: '搬家清单', template: 'checklist', data: { subtitle: '按时间排', groups: [{ title: '提前一周', items: ['约搬家公司', { text: '办宽带移机', tag: '要预约' }] }, { title: '当天', items: ['交钥匙'] }] } }
 const llmLog = []
+let pagesTransport = ''
 let pageResult = ''
 let pageId = ''
 const textOf = (m) => (typeof m.content === 'string' ? m.content : (m.content || []).map((c) => c.text || (c.type === 'tool_result' ? '[tool_result]' : '')).join(' '))
@@ -136,6 +137,17 @@ const llm = http.createServer((req, res) => {
     llmLog.push({ agent, tools: (body.tools || []).map((t) => t.name), last: textOf(last).slice(0, 80) })
     if (!req.url.includes('/messages')) { res.writeHead(404); return res.end() }
     if (!agent) return sse(res, [{ type: 'text', text: '手机对比' }], 'end_turn')
+    const names = (body.tools || []).map((t) => t.name)
+    const ptc = names.includes('run_code') && !names.includes('show_page')
+    const pageCall = (id, input, slow = false) => {
+      pagesTransport = ptc ? 'ptc' : 'direct'
+      return ptc
+        ? { type: 'tool_use', id, name: 'run_code', input: {
+            description: 'Build the requested comparison page',
+            code: 'inspect((await tools.show_page(' + JSON.stringify(input) + ')).text)',
+          }, slow }
+        : { type: 'tool_use', id, name: 'show_page', input, slow }
+    }
     const said = textOf(last)
     if (said.includes('[tool_result]')) {
       pageResult = (last.content || []).filter((c) => c.type === 'tool_result').map((c) => (typeof c.content === 'string' ? c.content : (c.content || []).map((x) => x.text || '').join(''))).join('\n')
@@ -144,12 +156,12 @@ const llm = http.createServer((req, res) => {
     }
     if (said.includes('MAKE-V2')) {
       const v2 = { title: '三款旗舰手机对比（按价格排）', html: PAGE.html.replace(/三台旗舰，各让一步/, '按价格从低到高'), page_id: pageId }
-      return sse(res, [{ type: 'text', text: '改一下标题和排序。' }, { type: 'tool_use', id: 'toolu_e2e_page2', name: 'show_page', input: v2 }], 'tool_use')
+      return sse(res, [{ type: 'text', text: '改一下标题和排序。' }, pageCall('toolu_e2e_page2', v2)], 'tool_use')
     }
-    if (said.includes('MAKE-TPL')) return sse(res, [{ type: 'text', text: '做成一张清单。' }, { type: 'tool_use', id: 'toolu_e2e_tpl', name: 'show_page', input: TPL }], 'tool_use')
+    if (said.includes('MAKE-TPL')) return sse(res, [{ type: 'text', text: '做成一张清单。' }, pageCall('toolu_e2e_tpl', TPL)], 'tool_use')
     if (said.includes('MAKE-PAGE')) {
-      if (!(body.tools || []).some((t) => t.name === 'show_page')) return sse(res, [{ type: 'text', text: '没有 show_page。' }], 'end_turn')
-      return sse(res, [{ type: 'text', text: '我把三款机型做成一页对比。' }, { type: 'tool_use', id: 'toolu_e2e_page', name: 'show_page', input: PAGE, slow: true }], 'tool_use')
+      if (!names.includes('show_page') && !ptc) return sse(res, [{ type: 'text', text: '没有 show_page。' }], 'end_turn')
+      return sse(res, [{ type: 'text', text: '我把三款机型做成一页对比。' }, pageCall('toolu_e2e_page', PAGE, true)], 'tool_use')
     }
     return sse(res, [{ type: 'text', text: '你好。' }], 'end_turn')
   })
@@ -316,13 +328,25 @@ try {
 
   // ② 参数流出来时：「正在写页面…」卡片
   await say('MAKE-PAGE 帮我对比一下三款手机，做成一页给我看，带个「只看 5000 元以下」的筛选')
-  const writing = await until(`(() => { const c = document.querySelector('.dsp-card[aria-busy]'); return c && /KB/.test(c.innerText) && c.innerText })()`, 60000, 150)
-  check('参数流出来时，对话里先出「正在写页面…」卡片', writing, `模型请求 ${JSON.stringify(llmLog.slice(-2))}`)
-  if (writing) await shot('1-writing')
+  const modeDeadline = Date.now() + 45_000
+  while (!pagesTransport && Date.now() < modeDeadline) await sleep(100)
+  if (pagesTransport === 'ptc') {
+    // Under PTC the host streams a program, not show_page arguments. The
+    // plugin has no partial arguments until that program actually dispatches.
+    const end = Date.now() + 50_000
+    while (!pageResult && Date.now() < end) await sleep(100)
+    check('PTC 调用 show_page，模型收到真实页面引用', /page_id: [a-z0-9]+-[a-f0-9]{8}/.test(pageResult), JSON.stringify({ result: pageResult.slice(0, 800), model: llmLog.slice(-2) }))
+    if (!pageId) throw Error('PTC did not deliver a real page result')
+  } else {
+    const writing = await until(`(() => { const c = document.querySelector('.dsp-card[aria-busy]'); return c && /KB/.test(c.innerText) && c.innerText })()`, 60000, 150)
+    check('参数流出来时，对话里先出「正在写页面…」卡片', writing, `模型请求 ${JSON.stringify(llmLog.slice(-2))}`)
+    if (writing) await shot('1-writing')
+  }
 
   // ③ 回合结束：工具组折起来了，页面直接嵌在回复正下方，高度跟着内容
   const INLINE = `[...document.querySelectorAll('.dsp-tail .dsp-inline iframe.dsp-frame')].pop()`
   const inline = await until(`(() => { const f = ${INLINE}; return f && f.getBoundingClientRect().height > 50 && f.getAttribute('src') })()`, 60000)
+  if (pagesTransport === 'ptc' && pageId && !inline) console.log('PTC evidence: plugin produced a page, but it was absent from the conversation turn tail')
   check('回合结束后，页面直接嵌在回复正下方', inline, (await page('document.body.innerText.slice(-600)').catch((e) => e.message)))
   const folded = await page(`!document.querySelector('.dsp-card[aria-busy]')`)
   check('生成中的骨架卡片不再留着', folded)

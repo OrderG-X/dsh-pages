@@ -849,3 +849,20 @@ test('BASE 推导边界：根路径、index.html、双斜杠、无 document、ab
     else delete globalThis.fetch
   }
 })
+
+test('PTC: correlate only successful Pages sub-calls from the exact roots in this turn', () => {
+  const loc = runTurn([{ type: 'turn/start', seq: 1, data: { turn: 1 } }, call('r', 'run_code', {}), result('r', '/dsh-pages/page?id=' + ID + '&v=8')])
+  assert.equal(loc.value.pages.length, 0, 'parent output is not a Pages result')
+  const child = (v, extra = {}) => ({ kind: 'tool-result', name: 'show_page', seq: v + 2, callId: 'sub' + v, parentCallId: 'r',
+    isError: false, call: { argsRaw: '{"title":"PTC page"}' }, content: [{ type: 'text', text: '/dsh-pages/page?id=' + ID + '&v=' + v }], ...extra })
+  const node = (id, ...subCalls) => ({ kind: 'tool-call', data: { root: { name: 'run_code', callId: id, subCalls } } })
+  const nodes = new Map([['n', node('r', child(8, { isError: true }), child(9, { parentCallId: 'bad' }), child(6, { name:'other' }), child(1), child(2), child(3))],
+    ['unrelated', node('q', child(7, { parentCallId:'q' }))]])
+  const chatSource = { getSnapshot: () => ({ locations: { getTurn(n) { assert.equal(n,1); return [...nodes.keys()] } }, nodes }) }
+  const turn = { turn: 1, data: new Map([[loc.key, loc.value]]), end: { seq: 4 } }
+  const tree = expand(tail.render({ turn, chatSource, t: k => k, open: () => {} }))
+  const frame = find(tree, n => n.type === 'iframe')
+  assert.match(frame.props.src, /&v=2&theme=light$/)
+  assert.match(frame.props.sandbox, /allow-scripts/)
+  assert.doesNotMatch(frame.props.sandbox, /allow-same-origin/)
+})

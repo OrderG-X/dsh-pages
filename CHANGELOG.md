@@ -2,6 +2,13 @@
 
 本文件汇总 `dsh-pages` 历次正式发布记录，完整安装包与附件见 [GitHub Releases](https://github.com/OrderG-X/dsh-pages/releases)。
 
+## [v0.4.7](https://github.com/OrderG-X/dsh-pages/releases/tag/v0.4.7) — 兼容 DSH 0.4.1 预览版的程序化工具调用（2026-12-29）
+
+- 修复 DSH 0.4.1-alpha.1 通过程序化工具调用创建页面成功、却不在聊天中显示的问题；保留原有直接工具调用及版本去重逻辑。
+- 保留 DSH 0.4.x 兼容范围。在官方 DSH 0.4.0-rc.2 和 0.4.1-alpha.1 网页版中，macOS、Windows 两个平台均通过页面生成、内嵌显示、版本保存、重新加载、侧栏同步以及 HTML / PNG 导出测试。
+
+Fixes page rendering in chat when DSH 0.4.1-alpha.1 creates pages through programmatic tool calls. Preserves direct tool calls and the existing compatibility range. Verified generation, inline rendering, saved state, reload, sidebar synchronization and HTML/PNG export on the exact DSH 0.4.0-rc.2 and 0.4.1-alpha.1 Web profiles on macOS and Windows.
+
 ## [v0.4.6](https://github.com/OrderG-X/dsh-pages/releases/tag/v0.4.6) — DSH 0.4.x 兼容范围（2026-12-24）
 
 - 保留原有 DSH 0.1、0.2、0.3 版本范围；允许 DSH `>=0.4.0-0 <0.5.0-0`。DSH 自身使用包含预发布版的版本匹配规则，因此 0.4.x 的预发布版和正式版均可通过其版本检查，0.5（含预发布版）不放行。普通 npm peer 解析不一定接受后续补丁的预发布版。
