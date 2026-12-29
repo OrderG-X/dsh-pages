@@ -1,0 +1,53 @@
+name: Pages released tarball on RC2 and 0.4.1 alpha
+on:
+  push:
+    branches: [compat/pages-rc2-alpha41-dec29]
+permissions:
+  contents: read
+concurrency:
+  group: pages-rc2-alpha41-dec29
+  cancel-in-progress: true
+jobs:
+  host:
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 48
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos-latest, windows-latest]
+        host: ['0.4.0-rc.2', '0.4.1-alpha.1']
+    name: Pages · ${{ matrix.platform }} · DSH ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Use the unmodified published npm tarball (independent of checkout line endings)
+        shell: bash
+        run: |
+          mkdir -p published-qa
+          npm pack @orderg-x/dsh-pages@0.4.6 --pack-destination published-qa --registry=https://registry.npmjs.org --silent
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';
+          const dir='published-qa',file=path.resolve(dir,fs.readdirSync(dir)[0]);
+          const sha=crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+          console.log('Published tarball SHA-256:',sha); if(sha!=='4128555623d11ceca968af3580704af5094e4af9afae5ed037750c95ae2da0f5') throw Error('wrong registry tarball');
+          const fixture='e2e/e2e-pages.mjs', source=fs.readFileSync(fixture,'utf8');
+          const pack="const pack = run('npm', ['pack', '--pack-destination', tmp], { cwd: ROOT })";
+          if(!source.includes(pack))throw Error('unexpected fixture');
+          fs.writeFileSync(fixture,source.replace(pack,'const pack = (fs.copyFileSync('+JSON.stringify(file)+', path.join(tmp,"published-plugin.tgz")), { code:0, out:"pinned published package" })'));
+          NODE
+      - name: Real DSH Web and system Chrome with synthetic data
+        shell: bash
+        run: node e2e/e2e-pages.mjs --dsh "${{ matrix.host }}" --out pages-qa-screenshots
+        env:
+          DSH_PRODUCT_ANALYTICS_OTLP_URL: http://127.0.0.1:1/telemetry
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pages-${{ matrix.platform }}-${{ matrix.host }}
+          path: pages-qa-screenshots/*.png
+          if-no-files-found: ignore
+          retention-days: 7
